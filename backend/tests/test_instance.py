@@ -428,6 +428,7 @@ def test_an_update_of_a_background_copy_replaces_it(cfg, newer, monkeypatch):
     monkeypatch.setattr(instance, "stop_running", lambda c, info: stopped.append(info) or True)
     monkeypatch.setattr(instance, "wait_for_port", lambda *a, **k: True)
     monkeypatch.setattr(instance, "port_free", lambda *a: True)
+    monkeypatch.setattr(instance, "take_port", lambda *a: socket.socket())   # Nines' own port may be in use here
     monkeypatch.setattr(cli, "_follow_start_at_login", lambda: None)
 
     def build_services(c):
@@ -437,3 +438,139 @@ def test_an_update_of_a_background_copy_replaces_it(cfg, newer, monkeypatch):
     monkeypatch.setattr(closet.app, "build_services", build_services)
     assert cli.serve(_background(port=8765, replace=True), cfg) == 2
     assert stopped == [old] and started == [8765]
+
+
+# ---------------------------------------------------------------- holding the port, and a copy slow to answer
+def _sleeper():
+    """A live process that is not this one, to stand for a running copy in a lock file."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    threading.Thread(target=proc.wait, daemon=True).start()   # reaped as soon as it ends, as a real copy would be
+    return proc
+
+
+def _held_port():
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    return busy, busy.getsockname()[1]
+
+
+def test_a_port_that_is_taken_is_kept_until_it_is_let_go():
+    sock = instance.take_port("127.0.0.1", 0)
+    assert sock is not None
+    port = sock.getsockname()[1]
+    try:
+        with pytest.raises(OSError):                            # bound but not listening: a caller is refused
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        if sys.platform == "win32":
+            # kept from the start. Linux lets two sockets that both allow reuse share a port neither listens on yet;
+            # between copies of Nines the startup lock covers that moment (cli._serve)
+            assert not instance.port_free("127.0.0.1", port) and instance.take_port("127.0.0.1", port) is None
+        sock.listen(1)                                          # as the server does once it starts
+        assert not instance.port_free("127.0.0.1", port)       # kept: nothing else can listen on it
+        assert instance.take_port("127.0.0.1", port) is None
+    finally:
+        sock.close()
+    assert instance.port_free("127.0.0.1", port)
+
+
+def test_the_first_free_port_is_taken_as_pick_port_would_choose_it():
+    busy, port = _held_port()
+    with busy:
+        sock, got = instance.take_free_port("127.0.0.1", port)
+        with sock:
+            assert got == sock.getsockname()[1] and got != port and got > port
+        with pytest.raises(RuntimeError, match=f"No free port between {port} and {port}."):
+            instance.take_free_port("127.0.0.1", port, tries=1)
+
+
+def test_a_copy_that_answers_is_found_at_once(cfg, monkeypatch):
+    info = {"port": 1, "version": "0.3.0", "pid": 1, "token": "t", "background": False}
+    monkeypatch.setattr(instance, "running_info", lambda c: info)
+    assert instance.find_running(cfg, patience=10) is info
+
+
+def test_a_copy_slow_to_answer_is_asked_again_while_its_lock_process_and_port_are_there(cfg, monkeypatch):
+    """The update to 0.17.0 met it (27 November): the running copy was busy for longer than one question allows, and
+    the new one read that as nobody running, opened the closet and wrote its own lock over the running copy's."""
+    proc = _sleeper()
+    busy, port = _held_port()
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.lock_path.write_text(json.dumps({"pid": proc.pid, "port": port, "token": "t"}))
+    asked = []
+    info = {"port": port, "version": "0.3.0", "pid": proc.pid, "token": "t", "background": False}
+    monkeypatch.setattr(instance, "running_info", lambda c: asked.append(1) or (info if len(asked) >= 3 else None))
+    try:
+        assert instance.find_running(cfg, patience=10) is info and len(asked) == 3
+    finally:
+        busy.close()
+        proc.kill()
+
+
+def test_a_copy_that_never_answers_is_given_up_on_after_the_patience(cfg, monkeypatch, caplog):
+    proc = _sleeper()
+    busy, port = _held_port()
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.lock_path.write_text(json.dumps({"pid": proc.pid, "port": port, "token": "t"}))
+    monkeypatch.setattr(instance, "running_info", lambda c: None)
+    try:
+        started = time.monotonic()
+        assert instance.find_running(cfg, patience=0.6) is None
+        assert time.monotonic() - started >= 0.6
+        assert "did not answer" in caplog.text
+    finally:
+        busy.close()
+        proc.kill()
+
+
+def test_a_lock_that_cannot_be_a_running_copy_is_not_waited_for(cfg, monkeypatch):
+    """No lock, a lock that cannot be read, a lock of a process that has gone (a copy that was killed), and a lock
+    whose port nobody holds: nothing is running, at once, so a launch after a crash is not slowed down."""
+    monkeypatch.setattr(instance, "running_info", lambda c: None)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(timeout=30)
+    alive = _sleeper()
+    busy, taken = _held_port()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free = s.getsockname()[1]
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for lock in (None, "not json", {"pid": gone.pid, "port": taken}, {"pid": alive.pid, "port": free},
+                     {"pid": os.getpid(), "port": taken}):
+            if lock is None:
+                cfg.lock_path.unlink(missing_ok=True)
+            else:
+                cfg.lock_path.write_text(lock if isinstance(lock, str) else json.dumps(lock))
+            started = time.monotonic()
+            assert instance.find_running(cfg, patience=5) is None, lock
+            assert time.monotonic() - started < 1, lock
+    finally:
+        busy.close()
+        alive.kill()
+
+
+def test_a_copy_that_cannot_take_its_port_leaves_the_closet_and_the_running_copys_lock_alone(cfg, newer, monkeypatch):
+    """An update starts the new program with --port and --replace. On 27 November the running copy did not answer in
+    time, so the new one opened (and upgraded) the closet, wrote its lock over the running copy's, failed to listen on
+    the port the running copy held and then deleted that lock: every later try, and every ordinary launch, found nobody
+    running. A copy that cannot take its port must stop before it touches either."""
+    proc = _sleeper()
+    busy, port = _held_port()
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.lock_path.write_text(json.dumps({"pid": proc.pid, "port": port, "token": "the-running-copy's"}))
+    before = cfg.lock_path.read_bytes()
+    monkeypatch.setattr(instance, "running_info", lambda c: None)   # busy: it does not answer
+    monkeypatch.setattr(instance, "FIND_PATIENCE", 0.3)
+    import closet.app
+    built = []
+    real_build = closet.app.build_services
+    monkeypatch.setattr(closet.app, "build_services", lambda c: built.append(c) or real_build(c))
+    try:
+        assert cli.serve(_args(port=port, replace=True, no_tray=True, tray=False, browser=False), cfg) == 3
+        assert cfg.lock_path.read_bytes() == before
+        assert built == [] and not cfg.db_path("main").exists()
+        assert any(f"could not start on port {port}" in s for s in newer.said)
+    finally:
+        busy.close()
+        proc.kill()

@@ -478,7 +478,7 @@ def _start_through_task(where: Layout, args: list[str]):
 def _make_way(cfg: Config, plan: dict) -> None:
     """Through the task: Task Scheduler starts nothing while the old copy runs, so it is asked to quit first (with the
     token from its lock file), and ended by its process id if it does not."""
-    info = instance.running_info(cfg)
+    info = instance.find_running(cfg)   # a copy busy for a moment is still there to be asked
     if info and info.get("pid") == plan.get("old_pid") and not instance.stop_running(cfg, info):
         pid = plan.get("old_pid")
         if isinstance(pid, int) and pid != os.getpid() and instance._pid_alive(pid):
@@ -498,6 +498,19 @@ def _running(cfg: Config, plan: dict) -> dict | None:
         if cfg.data_dir.name == datafolder.OLD:
             info = instance.running_info(Config(cfg.data_dir.with_name(datafolder.NEW), cfg.host, cfg.port))
     return info
+
+
+# Why the program stopped, by the code it stopped with (closet/cli.py, `serve` and `_serve`), for the note under Updates
+STOPPED_BECAUSE = {
+    2: "it could not open your closet or its settings, or another copy of Nines was still starting",
+    3: "the port it answers on was still in use",
+    4: "the older copy of Nines did not close",
+}
+
+
+def stopped_by_itself(code: int) -> str:
+    why = STOPPED_BECAUSE.get(code)
+    return f"it stopped by itself because {why} (exit code {code})" if why else f"it stopped by itself (exit code {code})"
 
 
 def watch(cfg: Config, plan: dict, start=None, timeout: float | None = None, poll: float = 0.5) -> bool:
@@ -533,7 +546,7 @@ def watch(cfg: Config, plan: dict, start=None, timeout: float | None = None, pol
             _write_outcome(cfg, {"at": _now(), "from": plan["from"], "to": plan["to"], "ok": True, "note": None})
             return True
         if proc is not None and proc.poll() is not None and proc.returncode not in (0, None):
-            problem = f"it stopped by itself (exit code {proc.returncode})"
+            problem = stopped_by_itself(proc.returncode)
             break
         time.sleep(poll)
     problem = problem or f"it did not answer within {timeout:g} seconds"
@@ -559,7 +572,7 @@ def watch(cfg: Config, plan: dict, start=None, timeout: float | None = None, pol
     if task:   # a new copy the task may still count as running would stop it starting the old one
         from . import background
         background.end_task()
-    still = instance.running_info(cfg)
+    still = instance.find_running(cfg)   # a copy busy for a moment is still running: never start a second one
     if still and still.get("pid") == plan.get("old_pid"):
         note += f"Nines {plan['from']} kept running and is still in place."
     else:

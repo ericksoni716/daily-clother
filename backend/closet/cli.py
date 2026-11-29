@@ -228,7 +228,7 @@ def serve(args, cfg: config.Config) -> int:
         args.no_tray, args.no_browser, args.tray, args.browser = True, True, False, False
         _setup_logging(cfg)
         # its port is waited for before the startup lock is taken, so a launch meanwhile is not held up by it
-        if instance.running_info(cfg) is None and not _wait_for_own_port(cfg.host, args.port or cfg.port):
+        if instance.find_running(cfg) is None and not _wait_for_own_port(cfg.host, args.port or cfg.port):
             return 3
     after = getattr(args, "after", None)
     if after:   # started by a hand-over: the copy that started it lets go of the port first
@@ -322,10 +322,35 @@ def _log_error(message: str) -> None:
 def _wait_for_own_port(host: str, port: int) -> bool:
     """A background copy never moves to another port, because phone access is set up for its port: when the port is
     busy (an older copy still letting go of it, after an update or a restart), wait up to PORT_WAIT seconds for it."""
-    if instance.port_free(host, port):
+    return _own_port(host, port, lambda: instance.port_free(host, port),
+                     lambda: instance.wait_for_port(host, port, timeout=PORT_WAIT))
+
+
+def _take_own_port(host: str, port: int):
+    """As `_wait_for_own_port`, and the port is taken and kept: the socket, or None when it stayed busy."""
+    held = []
+
+    def take() -> bool:
+        sock = instance.take_port(host, port)
+        if sock is not None:
+            held.append(sock)
+        return sock is not None
+
+    def wait() -> bool:
+        deadline = time.monotonic() + PORT_WAIT
+        while not take():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.25)
+        return True
+    return held[0] if _own_port(host, port, take, wait) else None
+
+
+def _own_port(host: str, port: int, free, wait) -> bool:
+    if free():
         return True
     log.warning("port %s is busy; waiting up to %g seconds for it", port, PORT_WAIT)
-    if instance.wait_for_port(host, port, timeout=PORT_WAIT):
+    if wait():
         return True
     log.error("port %s is still busy after %g seconds, so this background copy of %s stops without starting. It never "
               "moves to another port: phone access depends on port %s. Whatever started it can try again.",
@@ -476,7 +501,7 @@ def _serve(args, cfg: config.Config, release_startup, launch=None) -> int:
     replaced_older = False
     launch = launch or SimpleNamespace(alone=None, moved=False)
     alone = launch.alone
-    already = instance.running_info(cfg)
+    already = instance.find_running(cfg)
     after = getattr(args, "after", None)
     if already and after and already.get("pid") == after and not background and _kept_running(cfg):
         already = None   # the copy that handed over is still going: the task is started, its copy waits for the port
@@ -530,21 +555,40 @@ def _serve(args, cfg: config.Config, release_startup, launch=None) -> int:
         log.info("replaced an older copy (%s) with %s", already["version"], __version__)
         _follow_start_at_login()
         instance.wait_for_port(cfg.host, args.port or cfg.port)
+    # The port is taken, and kept until the server listens on it, before the closet is opened (and perhaps upgraded)
+    # or the lock written: a copy that cannot have its port must leave both to whatever holds it, which may be a copy
+    # of Nines that did not answer in time (DECISIONS, "A starting copy holds its port before it opens the closet").
+    if background:
+        port = wanted
+        sock = _take_own_port(cfg.host, port)
+        if sock is None:
+            return 3
+    elif args.port:
+        port = args.port
+        sock = instance.take_port(cfg.host, port)
+        if sock is None:
+            say(f"{APP_NAME} could not start on port {port}. Is another program using it?")
+            return 3
+    else:
+        try:
+            sock, port = instance.take_free_port(cfg.host, cfg.port)
+        except RuntimeError as e:
+            say(str(e))
+            return 2
     try:
-        if background:
-            port = wanted
-            if not _wait_for_own_port(cfg.host, port):
-                return 3
-        else:
-            port = args.port or instance.pick_port(cfg.host, cfg.port)
         cfg = config.Config(cfg.data_dir, cfg.host, port, cfg.auto_download_model)
         services = build_services(cfg)
     except db.NewerDatabaseError as e:
+        sock.close()
         say(str(e))
         return 2
     except RuntimeError as e:
+        sock.close()
         say(str(e))
         return 2
+    except BaseException:
+        sock.close()
+        raise
 
     # Nines' own window, the browser it falls back to and the tray open it with the key, which the server swaps for
     # a cookie; by this computer's own name nothing else gets in (closet/gate.py). Made once and kept in the settings.
@@ -600,14 +644,19 @@ def _serve(args, cfg: config.Config, release_startup, launch=None) -> int:
             kept_running.note_version(__version__)   # so an older program the owner opens knows it is older
     # The lock is this copy's own before the server answers, never after: a copy that was killed leaves its lock
     # behind, and a server answering on its port while that lock is on disk would be read (instance.running_info) as
-    # the dead copy, with its process id and token. Nobody else is starting: the startup lock is held until below.
+    # the dead copy, with its process id and token. Nobody else is starting: the startup lock is held until below. And
+    # this copy holds its port (above), so the lock it writes is never over that of a copy still serving on it.
     instance.write_lock(cfg, port, background=background)
-    thread = threading.Thread(target=server.run, name="server", daemon=True)
+    # the server listens on the port taken above; it closes the socket when it stops
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name="server", daemon=True)
     thread.start()
     deadline = time.time() + 30
     while not server.started and thread.is_alive() and time.time() < deadline:
         time.sleep(0.05)
     if not server.started:
+        server.should_exit = True   # a server that starts after all stops at once
+        if not thread.is_alive():
+            sock.close()
         instance.clear_lock(cfg)
         say(f"{APP_NAME} could not start on port {port}. Is another program using it?")
         return 3
@@ -628,6 +677,8 @@ def _serve(args, cfg: config.Config, release_startup, launch=None) -> int:
             return
         server.should_exit = True
         thread.join(timeout=10)
+        if not thread.is_alive():
+            sock.close()   # already closed by the server as it stopped; this is for a server that ended otherwise
         services.stop()
         instance.clear_lock(cfg)
 

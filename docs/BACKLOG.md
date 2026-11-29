@@ -14,6 +14,16 @@ owner; see `DECISIONS.md`, "How the work is organised").
 What a finished piece of work left undone, newest first. Any agent may add a line here (and
 only here); take a line out when it is done.
 
+- **A starting copy holds its port first; a launch asks a busy copy again** (29 November; DECISIONS, the rows "A
+  starting copy holds its port before it opens the closet" and the two after it). Left: why a running copy can
+  take longer than 1.5 seconds to answer `/api/health` is not known and was not measured (the answer reads the
+  settings and the model's state through their locks, and the settings are saved under that lock).
+  `updates._kill` ends the old copy with `taskkill /F /T` from the helper, which is that copy's own child process:
+  whether `/T` then ends the helper too has not been checked on Windows. And once `find_running`'s 15 seconds run
+  out, an ordinary launch still starts on the next free port beside a copy that does not answer. The `restore`
+  command and the move of the data folder from Closet to Nines (`cli.cmd_restore`, `cli._running_in`) still ask a
+  running copy once.
+
 - **A link read, described and drawn properly** (26 November; DECISIONS, the section of that name). Left: on the
   API-key way of reaching Claude a page is read through web search
   alone: giving it a tool that opens the page itself was left because it could not be tried against the real service

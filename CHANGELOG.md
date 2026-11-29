@@ -40,6 +40,13 @@ nobody using the app would notice (a refactor, a test, a doc) gets none.
 
 ### Fixed
 
+- **An update no longer fails when the running Nines is slow to answer.** When the copy being replaced
+  was busy for a moment, the new version took that for nobody running, and on Windows the update failed
+  three times and left the running Nines where a later launch could not find it. A launch now asks again,
+  for up to 15 seconds, while that copy's process and port are still there. A new version also takes its
+  port before it opens your closet, so one that cannot have the port stops without touching the closet or
+  the running copy. When a new version does not start, the note under Updates now says why: its port was
+  still in use, it could not open your closet or its settings, or the older copy did not close.
 - **A page that could not be read is no longer "Sold out".** When a shop turns Nines away and Claude
   cannot read the page either, the wish keeps the last price it read and says whether it could be
   bought then; "Check now" ends saying how many pages could not be read and that their last prices are

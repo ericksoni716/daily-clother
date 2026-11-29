@@ -677,8 +677,28 @@ def test_helper_goes_back_when_the_new_program_stops_by_itself(cfg, tmp_path, pr
         return None
     assert not updates.watch(cfg, plan, start=start, timeout=20, poll=0.1)
     note = json.loads(updates.outcome_path(cfg).read_text())["note"]
-    assert "stopped by itself (exit code 3)" in note
+    assert "it stopped by itself because the port it answers on was still in use (exit code 3)" in note
     assert program.read_bytes() == OLD_EXE and len(calls) == 2
+
+
+def test_a_new_program_that_stops_for_a_reason_it_does_not_name_is_told_by_its_code(cfg, tmp_path, program):
+    where, plan = swapped(tmp_path, program)
+    calls = []
+
+    def start(w, args):
+        calls.append(args)
+        return subprocess.Popen([sys.executable, "-c", "raise SystemExit(9)"]) if len(calls) == 1 else None
+    assert not updates.watch(cfg, plan, start=start, timeout=20, poll=0.1)
+    assert "it stopped by itself (exit code 9)" in json.loads(updates.outcome_path(cfg).read_text())["note"]
+
+
+@pytest.mark.parametrize("code, why", [
+    (2, "it could not open your closet or its settings, or another copy of Nines was still starting"),
+    (3, "the port it answers on was still in use"),
+    (4, "the older copy of Nines did not close"),
+])
+def test_the_note_says_why_the_new_program_stopped(code, why):
+    assert updates.stopped_by_itself(code) == f"it stopped by itself because {why} (exit code {code})"
 
 
 def test_the_old_program_still_running_is_left_alone_after_going_back(cfg, tmp_path, program, monkeypatch):
@@ -688,6 +708,32 @@ def test_the_old_program_still_running_is_left_alone_after_going_back(cfg, tmp_p
     assert not updates.watch(cfg, plan, start=lambda w, a: calls.append(a), timeout=0.3, poll=0.1)
     assert len(calls) == 1 and program.read_bytes() == OLD_EXE
     assert "kept running" in json.loads(updates.outcome_path(cfg).read_text())["note"]
+
+
+def test_the_old_program_slow_to_answer_is_still_found_after_going_back(cfg, tmp_path, program, monkeypatch):
+    """The old copy is running (its lock, its process and its port are all there) but busy: it does not answer the
+    first questions. The helper must not read that as gone and start a second old copy beside it."""
+    where, plan = swapped(tmp_path, program)
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    threading.Thread(target=old.wait, daemon=True).start()
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    port = busy.getsockname()[1]
+    plan["old_pid"] = old.pid
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.lock_path.write_text(json.dumps({"pid": old.pid, "port": port, "token": "t"}))
+    answers_from = time.monotonic() + 1.0
+    monkeypatch.setattr(instance, "running_info", lambda c: {"port": port, "version": "0.2.1", "pid": old.pid}
+                        if time.monotonic() >= answers_from else None)
+    calls = []
+    try:
+        assert not updates.watch(cfg, plan, start=lambda w, a: calls.append(a), timeout=0.3, poll=0.1)
+        assert len(calls) == 1 and program.read_bytes() == OLD_EXE
+        assert "kept running" in json.loads(updates.outcome_path(cfg).read_text())["note"]
+    finally:
+        busy.close()
+        old.kill()
 
 
 def test_the_helper_is_this_program_run_with_a_hidden_command(monkeypatch, tmp_path):

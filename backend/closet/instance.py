@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,6 +21,8 @@ import urllib.request
 from contextlib import contextmanager
 
 from .config import Config
+
+log = logging.getLogger("closet.instance")
 
 # the header another copy of the program sends to ask this one to quit or to show its window; its value is the token
 # in the lock file
@@ -75,6 +78,44 @@ def running_info(cfg: Config) -> dict | None:
             lock = now   # it changed while the copy was asked: one was starting. Ask the copy it describes now
     except Exception:
         pass
+    return None
+
+
+# How long a launch keeps asking a copy that does not answer although its lock, its process and its port are all there:
+# it is running but busy (on 27 November the copy an update was to replace took longer than one question allows, and
+# the new program read that as nobody running). Long enough for a busy copy to answer; short enough that a copy that
+# is stuck does not hold a launch up for long. After it, the launch carries on as if nothing were running.
+FIND_PATIENCE = 15.0
+
+
+def find_running(cfg: Config, patience: float | None = None) -> dict | None:
+    """The copy running for this data folder, as `running_info` gives it, where a launch decides whether to open the
+    closet itself. One unanswered question is not taken for "nothing is running" while the lock file names a live
+    process (not this one) whose port is taken: it is asked again every quarter second for up to `patience` seconds
+    (FIND_PATIENCE). No lock, one that cannot be read, a process that has gone or a port nobody holds: None at once,
+    so the lock a killed copy left behind does not slow a launch down."""
+    patience = FIND_PATIENCE if patience is None else patience
+    info = running_info(cfg)   # through the module, so a stand-in for it is asked too
+    if info is not None:
+        return info
+    try:
+        lock = json.loads(cfg.lock_path.read_text())
+        pid, port = lock.get("pid"), int(lock["port"])
+    except Exception:
+        return None
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or not _pid_alive(pid) or port_free(cfg.host, port):
+        return None
+    deadline = time.monotonic() + patience
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        info = running_info(cfg)
+        if info is not None:
+            return info
+        if not _pid_alive(pid):
+            return None
+    log.warning(
+        "the copy in the lock file (process %s, port %s) is running but did not answer within %g seconds; "
+        "carrying on as if nothing were running", pid, port, patience)
     return None
 
 
@@ -228,6 +269,32 @@ def pick_port(host: str, preferred: int, tries: int = 20) -> int:
     for port in range(preferred, preferred + tries):
         if port_free(host, port):
             return port
+    raise RuntimeError(f"No free port between {preferred} and {preferred + tries - 1}.")
+
+
+def take_port(host: str, port: int) -> socket.socket | None:
+    """Bind `port` and keep it: nothing else can listen on it until the socket is closed. None when it is taken.
+    The same options as `port_free` (asyncio would set them itself had it made the socket). Only bound, not listening:
+    the server listens on it once it starts (`uvicorn.Server.run(sockets=...)`), and until then a caller is refused at
+    once rather than left waiting. (Linux, unlike Windows, lets a second socket that allows reuse share a port nobody
+    listens on yet; between copies of Nines the startup lock covers that moment.)"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, port))
+    except OSError:
+        s.close()
+        return None
+    return s
+
+
+def take_free_port(host: str, preferred: int, tries: int = 20) -> tuple[socket.socket, int]:
+    """The first port from `preferred` on that can be taken, as `pick_port` chooses it, taken and kept."""
+    for port in range(preferred, preferred + tries):
+        s = take_port(host, port)
+        if s is not None:
+            return s, s.getsockname()[1]
     raise RuntimeError(f"No free port between {preferred} and {preferred + tries - 1}.")
 
 

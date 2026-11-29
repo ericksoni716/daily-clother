@@ -681,7 +681,9 @@ the item page.
   at 9:41.") with **Check now** beside it. The answer to Check now comes in under the button, so
   the button does not move: "You have the latest version.", or, when a newer version is found,
   the line above says so and **Install now** with the download's size comes in below. Then what
-  is new, folded; the release page; and how the last install went. Pressing Check now shows
+  is new, folded; the release page; and how the last install went (when a new version did not
+  start, the note says why: its port was still in use, it could not open your closet, or the
+  older copy did not close). Pressing Check now shows
   "Checking…" on the button; a problem fetching the release shows in a sentence. A copy with no
   updater shows only its version.
 - **Other devices** (your phone, or another computer): on the computer. Until Tailscale shares

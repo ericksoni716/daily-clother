@@ -446,3 +446,23 @@ def test_the_colour_claude_called_it_comes_first_whatever_an_earlier_measurement
     c.patch(f"/api/items/{item['id']}", json={"pattern": "stripe"})
     sv.pattern_worker.drain()
     assert m.calls[-1][2][0] == "green"
+
+
+def test_described_plaids_not_sized_by_the_fine_reading_are_measured_again_once():
+    """Migration 0056: the fine reading now reads a check's lines across the garment first, so a plaid sized from
+    the whole garment (or from Claude's size word) before that may have been drawn far too large."""
+    import sqlite3
+    sql = next(p for v, p in db.migration_files() if v == 56).read_text(encoding="utf-8")
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE items (id TEXT, pattern TEXT, pattern_state TEXT, pattern_error TEXT, pattern_fill TEXT)")
+    kept = lambda **kw: json.dumps({"version": stored.VERSION, "kind": "tile", **kw})  # noqa: E731
+    rows = [("whole", "plaid", "done", kept(how="described", scale="photo")),
+            ("said", "plaid", "done", kept(how="described", scale="said")),
+            ("fine", "plaid", "done", kept(how="described", scale="fine")),
+            ("measured", "plaid", "done", kept(how="repeat")),
+            ("stripe", "stripe", "done", kept(how="described", scale="photo")),
+            ("failed", "plaid", "failed", None)]
+    conn.executemany("INSERT INTO items VALUES (?, ?, ?, NULL, ?)", rows)
+    conn.executescript(sql)
+    waiting = {r[0] for r in conn.execute("SELECT id FROM items WHERE pattern_state = 'waiting'")}
+    assert waiting == {"whole", "said"}

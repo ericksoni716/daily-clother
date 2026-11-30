@@ -10,6 +10,15 @@ nobody using the app would notice (a refactor, a test, a doc) gets none.
 
 ## Unreleased
 
+### Fixed
+
+- **A shirt with a small check is no longer drawn as a few huge blocks.** On a shirt photographed on a hanger,
+  the lines of a fine check that run down the shirt sway with the cloth and are broken by the buttons and the
+  pocket, and Nines read the size of the check from those lines only. When they told it nothing it took the
+  folds for the pattern. It now reads the lines that run across first, which stay straight. Plaid pieces
+  already in your closet are measured again by themselves after the update; it takes a moment each and asks
+  nothing of Claude.
+
 ## 0.17.1
 
 ### Fixed

@@ -215,3 +215,29 @@ def test_a_fine_stripe_is_read_at_the_photos_own_detail():
     out = surface.drawn(d, cut, ruler, second=True)
     assert out["scale_how"] == "fine" and out["repeats"] == pytest.approx(80.0, rel=0.08)
     assert surface.fine_repeats(_striped_cut(period=80), ruler, across=False) is None   # broad stripes: not fine
+
+
+def _hanging_check(period=8, size=(900, 1000)):
+    """A fine check on cloth that hangs: the lines across stay straight, the lines down sway with the drape."""
+    w, h = size
+    yy, xx = np.mgrid[0:h, 0:w]
+    sway = np.round(period / 2 * np.sin(2 * np.pi * yy / 90)).astype(int)
+    yy = yy + 2 * np.sin(2 * np.pi * yy / 333)      # woven cloth is never ruled: far lines agree less than near ones
+    dark = ((yy % period) < period * 0.4).astype(int) + (((xx + sway) % period) < period * 0.4).astype(int)
+    rgb = np.array([[200, 190, 175], [120, 105, 90], [50, 42, 36]], np.uint8)[dark]
+    alpha = np.zeros((h, w), np.uint8)
+    alpha[40:h - 40, 60:w - 60] = 255
+    return Image.fromarray(np.dstack([rgb, alpha]), "RGBA")
+
+
+def test_a_fine_check_on_hanging_cloth_is_sized_from_the_lines_that_stay_straight():
+    """The owner's brown flannel with a check of a few millimetres, photographed on a hanger: its lines down sway
+    with the drape, so the fine reading across found nothing or something wrong, and the whole-garment reading
+    took the folds for a repeat and drew three huge blocks across the chest. The lines across a hanging garment stay straight."""
+    cut = _hanging_check()
+    ruler = {"underarm_left": {"x": 100.0, "y": 300.0}, "underarm_right": {"x": 740.0, "y": 300.0}}   # 640 px: 80 repeats
+    assert surface.fine_repeats(cut, ruler, across=True) != pytest.approx(80.0, rel=0.08)   # the swaying lines mislead
+    for size in ("small", "large"):
+        d = surface.read(_form(kind="plaid", size=size, bands=[{"color": "#3a2f28", "width": 2}, {"color": "#c8beaf", "width": 3}]))
+        out = surface.drawn(d, cut, ruler, second=True)
+        assert out["scale_how"] == "fine" and out["repeats"] == pytest.approx(80.0, rel=0.08)

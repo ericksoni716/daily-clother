@@ -446,7 +446,14 @@ def drawn(desc: dict, cut: Image.Image | None, ruler: dict | None, bottom: str |
         # whole-garment reading below cannot see a pinstripe (the owner's linen shirt, called small: 2.6 repeats for
         # 48). For a word bigger than tiny the fine repeat must also be a real band, not the weave (FINE_STRONG)
         tiny = desc["size"] in ("micro", "tiny")
-        fine = fine_repeats(cut, ruler, kind == "plaid" or desc["direction"] == "vertical", 0.0 if tiny else FINE_STRONG)
+        strong = 0.0 if tiny else FINE_STRONG
+        if kind == "plaid":
+            # a check's repeat is the same both ways. Its lines across the garment stay straight however it hangs;
+            # its lines down sway with the drape and are broken by the placket and a pocket, so they are read
+            # only when the lines across say nothing (as `described.photo_repeats` trusts the spacing down)
+            fine = fine_repeats(cut, ruler, False, strong) or fine_repeats(cut, ruler, True, strong)
+        else:
+            fine = fine_repeats(cut, ruler, desc["direction"] == "vertical", strong)
         if fine is not None:
             repeats, how = fine, "fine"
     if kind == "plaid":

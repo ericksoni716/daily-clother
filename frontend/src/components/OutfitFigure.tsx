@@ -1,17 +1,22 @@
 import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { api, ApiError } from '../api';
-import { dressingSteps, figurePieces, frameOf, placeIn, svgSource, type FigurePieces } from '../figure';
+import { dressingSteps, figurePieces, frameOf, garmentOnly, placeIn, svgSource, type FigurePieces } from '../figure';
 import { queryKeys } from '../queryKeys';
 import type { OutfitPieces } from '../today';
 import type { WouldPiece } from '../wouldwork';
 import { HangerIcon } from './Icons';
 
-/** One drawing in the figure: the outfit up to one layer, placed in the outfit's own frame (null: it fills it). */
-interface Layer { src: string; place: CSSProperties | null }
+type Frame = [number, number, number, number];
 
-/** The figure as drawn: its layers, the outfit itself last, and its shape (width over height, when known). */
-interface Drawn { layers: Layer[]; ratio: number | null }
+/**
+ * One drawing in the figure, placed in the outfit's own frame (null: it fills it). `step` is which layer it dresses
+ * him in, from 0. `on` is the garment alone, coming down onto him; the others are the whole outfit up to that layer.
+ */
+interface Layer { src: string; place: CSSProperties | null; step: number; on?: boolean }
+
+/** The figure as drawn: its layers, the outfit itself last, and the part of the plane it shows (when known). */
+interface Drawn { layers: Layer[]; frame: Frame | null }
 
 function lessMotion(): boolean {
   try {
@@ -30,16 +35,19 @@ function decoded(src: string): Promise<void> {
 }
 
 /**
- * The layers under the outfit, each drawn by the server; none when one of them cannot be had (the outfit is then shown
- * at once, as it is without the dressing).
+ * The outfit's drawings, a layer at a time: each step's own drawing, and before it, where a top goes on over another,
+ * that garment alone. Only the outfit itself when one of the steps cannot be had (it is then shown at once, as it is
+ * without the dressing). `steps` are the drawings of the layers under it, `svg` its own.
  */
-async function under(steps: FigurePieces[], whole: [number, number, number, number]): Promise<Layer[]> {
-  const svgs = await Promise.all(steps.map((s) => api.outfitFigure(s).catch(() => null)));
+function dressed(steps: (string | null)[], svg: string, whole: Frame, tops: number): Layer[] {
   const layers: Layer[] = [];
-  for (const svg of svgs) {
-    const frame = svg ? frameOf(svg) : null;
-    if (!svg || !frame) return [];
-    layers.push({ src: svgSource(svg), place: placeIn(frame, whole) });
+  for (const [step, drawing] of [...steps, svg].entries()) {
+    const frame = drawing ? frameOf(drawing) : null;
+    if (!drawing || !frame) return [];
+    const place = drawing === svg ? null : placeIn(frame, whole);
+    const garment = step > 0 && step < tops ? garmentOnly(drawing) : null;
+    if (garment) layers.push({ src: svgSource(garment), place, step, on: true });
+    layers.push({ src: svgSource(drawing), place, step });
   }
   return layers;
 }
@@ -47,12 +55,14 @@ async function under(steps: FigurePieces[], whole: [number, number, number, numb
 /** The outfit itself first, then (`layered`) the layers under it; each decoded, so a layer never appears late. */
 async function draw(outfit: FigurePieces, layered: boolean): Promise<Drawn> {
   const svg = await api.outfitFigure(outfit);
-  const whole = frameOf(svg);
-  const steps = layered ? dressingSteps(outfit).slice(0, -1) : [];
-  const layers = whole && steps.length ? await under(steps, whole) : [];
-  const all = [...layers, { src: svgSource(svg), place: null }];
-  await Promise.all(all.map((l) => decoded(l.src)));
-  return { layers: all, ratio: whole ? whole[2] / whole[3] : null };
+  const frame = frameOf(svg);
+  const under = layered && frame ? dressingSteps(outfit).slice(0, -1) : [];
+  const drawings = await Promise.all(under.map((s) => api.outfitFigure(s).catch(() => null)));
+  const tops = [outfit.base, outfit.mid, outfit.outer].filter(Boolean).length;
+  let layers = frame && under.length ? dressed(drawings, svg, frame, tops) : [];
+  if (!layers.length) layers = [{ src: svgSource(svg), place: null, step: 0 }];
+  await Promise.all(layers.map((l) => decoded(l.src)));
+  return { layers, frame };
 }
 
 /**
@@ -73,18 +83,24 @@ export function figureError(e: unknown): string {
     : 'This outfit could not be drawn as worn. The pieces are still there.';
 }
 
+/** What is on the screen: a drawing, the one it takes the place of while it does, and whether he is dressed in it. */
+interface Shown { now: Drawn; was: Drawn | null; dress: boolean }
+
 /**
  * One outfit drawn as worn, front view, from the server. `version` changes when any piece's drawing does; the figure
- * drawn before stays on screen while the new one is drawn. With `dress`, it is dressed a layer at a time once it is in
- * sight (each layer fading in over the last), unless the device asks for less motion: Today keeps its outfits side by
- * side, and one is dressed when it is swiped to. `piece` is a piece not in the closet (a find, a piece being checked),
- * worn wherever a place names `CANDIDATE_ID` and drawn from its description.
+ * drawn before stays on screen while the new one is drawn, and the new one then fades in over it, the two lined up, so
+ * only the pieces that changed are seen to change. With `dress`, it is dressed a layer at a time once it is in sight
+ * (each garment coming down onto him over the last), unless the device asks for less motion: Today keeps its outfits
+ * side by side, and one is dressed when it is swiped to. `piece` is a piece not in the closet (a find, a piece being
+ * checked), worn wherever a place names `CANDIDATE_ID` and drawn from its description.
  */
 export function OutfitFigure({ pieces, version, alt, dress = false, piece = null }: {
   pieces: OutfitPieces; version: string; alt: string; dress?: boolean; piece?: WouldPiece | null;
 }) {
   const outfit = useMemo(() => figurePieces(pieces, piece), [pieces, piece]);
-  const layered = dress && !lessMotion();
+  const asked = JSON.stringify([outfit, version]);
+  const [first] = useState(asked);   // dressed once: a change to it afterwards is shown as a change
+  const layered = dress && asked === first && !lessMotion();
   const figure = useQuery({ ...figureQuery(outfit, version, layered), placeholderData: keepPreviousData });
   const box = useRef<HTMLElement>(null);
   const [inSight, setInSight] = useState(() => typeof IntersectionObserver === 'undefined');
@@ -97,25 +113,43 @@ export function OutfitFigure({ pieces, version, alt, dress = false, piece = null
     watch.observe(el);
     return () => watch.disconnect();
   }, [dress, inSight]);
+  const [shown, setShown] = useState<Shown | null>(null);
   const ready = figure.data ?? null;
-  const last = ready ? ready.layers.length - 1 : -1;
+  if (ready && ready !== shown?.now) setShown({ now: ready, was: shown && !lessMotion() ? shown.now : null, dress: dress && !shown });
   return (
     <figure ref={box} className="today-figure" data-testid="outfit-figure" aria-busy={!ready || figure.isPlaceholderData}>
-      {ready && last >= 0 && dress && ready.ratio ? (
-        <span className={inSight ? 'figure-stack is-in-sight' : 'figure-stack'}
-          style={{ aspectRatio: ready.ratio.toFixed(4), width: `min(100%, calc(var(--figure-h) * ${ready.ratio.toFixed(4)}))` }}>
-          {ready.layers.map((l, i) => (
-            <img key={i} src={l.src} alt={i === last ? alt : ''} aria-hidden={i === last ? undefined : true}
-              style={{ ...l.place, animationDelay: `calc(${i} * var(--dur-move))` }} />
-          ))}
-        </span>
-      ) : ready && last >= 0 ? (
-        <img src={ready.layers[last].src} alt={alt} />
+      {shown ? (
+        <Drawing shown={shown} alt={alt} inSight={inSight} onChanged={() => setShown((s) => (s?.was ? { ...s, was: null } : s))} />
       ) : figure.error ? (
         <p className="muted today-figure-note">{figureError(figure.error)}</p>
       ) : (
         <span className="pic-placeholder" role="img" aria-label="Drawing the outfit"><HangerIcon /></span>
       )}
     </figure>
+  );
+}
+
+/** The figure's pictures, one over the other in the outfit's frame, the outfit's own last. */
+function Drawing({ shown: { now, was, dress }, alt, inSight, onChanged }: {
+  shown: Shown; alt: string; inSight: boolean; onChanged: () => void;
+}) {
+  const outfit = now.layers[now.layers.length - 1];
+  if (!now.frame) return <img src={outfit.src} alt={alt} />;
+  const changing = Boolean(was?.frame);
+  let layers = dress ? now.layers : [outfit];
+  if (was?.frame) layers = [{ ...was.layers[was.layers.length - 1], place: placeIn(was.frame, now.frame) }, outfit];
+  const ratio = (now.frame[2] / now.frame[3]).toFixed(4);
+  // the drawing with a garment on takes over as that garment settles, before the next one comes
+  const landed = (l: Layer) => !l.on && layers.some((o) => o.on && o.step === l.step);
+  return (
+    <span className={`figure-stack ${changing ? 'is-changing' : dress ? 'is-dressing' : ''}${inSight ? ' is-in-sight' : ''}`}
+      style={{ aspectRatio: ratio, width: `min(100%, calc(var(--figure-h) * ${ratio}))` }}>
+      {layers.map((l) => (
+        <img key={l.src} src={l.src} alt={l === outfit ? alt : ''} aria-hidden={l === outfit ? undefined : true}
+          className={changing ? undefined : l.on ? 'is-going-on' : landed(l) ? 'is-on' : undefined}
+          style={{ ...l.place, animationDelay: changing ? undefined : `calc(${l.step} * var(--dur-move) + ${landed(l) ? 1 : 0} * var(--dur-quick))` }}
+          onAnimationEnd={changing && l === outfit ? onChanged : undefined} />
+      ))}
+    </span>
   );
 }

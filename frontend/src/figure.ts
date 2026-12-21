@@ -64,6 +64,20 @@ export function dressingSteps(p: FigurePieces): FigurePieces[] {
   return steps.length ? steps : [p];
 }
 
+/**
+ * Of an outfit drawn as worn, only the top that went on last, in the same frame, so it can be shown coming down onto
+ * him over the drawing without it. The server marks that garment with a mask (`_last_on` in closet/drawing/figure.py);
+ * null when the drawing has none: one top, or none.
+ */
+export function garmentOnly(svg: string): string | null {
+  const mask = /<mask id="([^"]+)" data-part="last-on"/.exec(svg);
+  const card = /<\/defs><rect\b[^>]*\/>/.exec(svg);   // the drawing's own background, first after its definitions
+  const end = svg.lastIndexOf('</svg>');
+  if (!mask || !card || end < 0) return null;
+  const from = card.index + card[0].length;
+  return `${svg.slice(0, card.index)}</defs><g mask="url(#${mask[1]})">${svg.slice(from, end)}</g></svg>`;
+}
+
 /** The part of the figure's plane a drawing shows: its `viewBox`, or null when it has none that can be read. */
 export function frameOf(svg: string): [number, number, number, number] | null {
   const m = /<svg\b[^>]*\bviewBox="([^"]+)"/.exec(svg);

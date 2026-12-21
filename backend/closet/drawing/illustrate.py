@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import fills
+from . import drape, fills
 from .templates import CX, CX_ROT, K_PX, H, Shape, W, _x_on, build
 
 PLACE_AT = 0.35      # where along the centre line, from neck to hem, a placed pattern is lined up
@@ -719,6 +719,10 @@ def _lettering_markup(lettering, box: tuple[float, float, float, float], clip: s
 # heavyweight, super heavy). A thick cloth is drawn with depth: shade inside its lower and
 # right edges, seams that sink into it, and a collar and pockets that stand proud of the body.
 DEPTH_PX = (0, 0, 5, 9)
+BACK_SHADE = 0.3   # ...the inside of its back, behind him
+FRONT_CAST_PX, FRONT_CAST = 9.0, 0.17   # worn open: how far a front's shade falls on the layer under it, and how dark
+OUTLINE_PX = 3.8      # a garment's edge
+LINE_BY_WEIGHT = {"lightweight": (0.8, 0.88), "heavyweight": (1.07, 1.03), "super_heavy": (1.14, 1.06)}   # its edge, its inner lines
 # A rib band's ribs (cuffs, a hem band, a turtle neck), drawn instead of tinting the band, which made it look another
 # colour: a line every RIB_GAP px, RIB_W wide, a tone of the cloth at RIB_OP (ink at RIB_OP_PATTERNED on a pattern).
 RIB_GAP, RIB_W, RIB_OP, RIB_OP_PATTERNED = 3.4, 1.0, 0.55, 0.16
@@ -748,6 +752,38 @@ def layer(under: Spec, over: Spec, style: str, uid: str = "a") -> str:
     return _svg(o_back + f'<g clip-path="url(#w{uid})">{u_body}</g>' + o_fronts, u_defs + o_defs + seen)
 
 
+def outline_width(spec: Spec) -> float:
+    """How wide the garment's edge is drawn: OUTLINE_PX, finer on a fine cloth and a little bolder on a heavy one."""
+    return OUTLINE_PX * LINE_BY_WEIGHT.get(spec.weight or "", (1.0, 1.0))[0]
+
+
+def shade_opacity(base: str, patterned: bool = False) -> float:
+    """How dark a shape of shade is laid on a cloth of this colour: the darker the cloth, the more it takes to show."""
+    v = luminance(base)
+    return 0.36 if v < 0.18 else 0.26 if v < 0.32 else 0.16 if patterned or v < 0.6 else 0.095
+
+
+def _swung(shape: Shape) -> tuple[list, float, float]:
+    """A top worn open: the edge of its top front, carried on past the top and the hem, half the width of its body, and
+    how much narrower each front is drawn, swung open about its side seam."""
+    edge = shape.fronts[0]
+    half = (shape.body_box[2] - shape.body_box[0]) / 2
+    past = max(0.0, W / 2 - min(x for x, _ in edge))               # how far a front reaches past the centre
+    turn = max(0.5, (half - shape.apart * half) / (half + past))   # the fronts end up about a fifth of the chest apart
+    return [(edge[0][0], -60.0)] + list(edge) + [(edge[-1][0], H + 60.0)], half, turn
+
+
+def opening(shape: Shape) -> str:
+    """Where a top worn open is open: between the edges of its two fronts, as they hang, from its neck to past its hem."""
+    run, half, turn = _swung(shape)
+    top = shape.fronts[0][0][1]
+    hem = shape.body_box[3]
+    ys = sorted({top, hem, hem + 20} | {y for _, y in run if top < y < hem + 20})
+    # how far each front's edge hangs from the middle, once it has swung about its side seam
+    pts = [(W / 2 + max(0.0, half - (half + W / 2 - _x_on(run, y)) * turn), y) for y in ys]
+    return "M " + " L ".join(f"{x:.1f},{y:.1f}" for x, y in pts + [(W - x, y) for x, y in pts[::-1]]) + " Z"
+
+
 def built(spec: Spec, params: dict | None = None) -> Shape:
     """The shape the spec's template builds, with what Claude drew onto it at the owner's word (`Spec.added`) laid
     over its own parts. The outfit figure fits this same shape to the wearer."""
@@ -770,6 +806,8 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     params = spec.params if not spec.weight or "weight" in spec.params else {**spec.params, "weight": spec.weight}
     if shape is None:
         shape = built(spec, params)
+    if shape.shades is None and spec.template in ("top", "pants"):
+        shape = replace(shape, shades=drape.flat(shape, params))
     bx0, by0, bx1, by1 = shape.bbox
     gw, gh = bx1 - bx0, by1 - by0
     # centre the garment vertically on the card (unless it is placed with another garment's shift)
@@ -780,6 +818,8 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     tone = shade(base, 0.16 if dark_item else -0.16)
     in_c, in_op = inside_tint(base) if shape.tailored else ("#000", ".22")   # the inside: the back, the neck
     clip = f"c{uid}"
+    inked = shape.edge or shape.outline
+    ends = ' stroke-linecap="round"' if shape.edge else ""
     defs += f'<clipPath id="{clip}"><path d="{shape.outline}"/></clipPath>'
     patterned = paint.startswith("url(")
     tex_defs = _texture_defs(spec.texture, uid, dark_item, spec.texture_scale)
@@ -828,12 +868,11 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
 
     # a bold edge and inner lines about a third of its weight, as in a fashion flat;
     # on a dark cloth the inner lines are a lighter tone of it, since ink would vanish
-    o_stroke, o_w, l_stroke, l_w, l_op = INK, 3.8, (shade(base, 0.42) if dark_item else INK), 1.5, 0.95
+    o_stroke, l_stroke, l_w, l_op = INK, (shade(base, 0.42) if dark_item else INK), 1.5, 0.95
 
     # A fine cloth is drawn with a finer line. A heavy one is only a little bolder: its
     # thickness is shown as depth (see DEPTH_PX), which reads as cloth where a bold line does not.
-    ow_k, lw_k = {"lightweight": (0.8, 0.88), "heavyweight": (1.07, 1.03), "super_heavy": (1.14, 1.06)}.get(spec.weight or "", (1.0, 1.0))
-    o_w, l_w = o_w * ow_k, l_w * lw_k
+    o_w, l_w = outline_width(spec), l_w * LINE_BY_WEIGHT.get(spec.weight or "", (1.0, 1.0))[1]
     # On a patterned cloth, seams drawn tone-on-tone disappear. There they are drawn in ink over a pale halo.
     if patterned:
         l_stroke, l_op = INK, 0.95
@@ -1004,6 +1043,12 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     if depth and any(part.role == "band" for part in shape.parts):   # the soft shade a thick knit casts on its rib
         defs += (f'<filter id="r{uid}" filterUnits="userSpaceOnUse" x="-50" y="-100" width="500" height="700">'
                  f'<feGaussianBlur stdDeviation="{depth * 0.6:.1f}"/></filter>')
+    if spec.halo and not shape.sleeve_only:
+        # fuzz: short fibres standing off the edge all the way round, two runs of fine dashes under the cloth
+        fz = INK if dark_item or patterned else shade(base, -0.42)
+        for wide, dashes in ((4.8, "0.8 3.1 0.8 2.1 0.8 4.3"), (3.2, "0.8 1.9 0.8 2.7")):
+            g.append(f'<path d="{inked}" fill="none" stroke="{fz}" stroke-width="{max(o_w, 2) + wide:.1f}" '
+                     f'stroke-dasharray="{dashes}" stroke-linejoin="round"/>')
     behind = "".join(overlay(part.d, part.role, part.color) for part in shape.behind)
     if not shape.fronts:
         g.append(behind)
@@ -1036,7 +1081,10 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
                  '<stop offset=".2" stop-color="#fff" stop-opacity="0"/><stop offset=".34" stop-color="#fff" stop-opacity=".16"/>'
                  '<stop offset=".48" stop-color="#fff" stop-opacity="0"/></linearGradient>')
         g.append(f'<path d="{shape.outline}" fill="url(#h{uid})"/>')
-    if depth:   # a thick cloth has volume: a band of shade inside its lower and right edges
+    if shape.shades:   # how it hangs, on him or laid out, all in one tone (`drape`)
+        g.append(f'<g clip-path="url(#{clip})"><g fill="{d_col}" opacity="{shade_opacity(base, patterned):.2f}">'
+                 + "".join(f'<path d="{d}"/>' for d in shape.shades) + "</g></g>")
+    if depth and not shape.worn:   # a thick cloth has volume: a band of shade inside its lower and right edges
         a, b = depth * 0.9, depth * 1.5
         defs += (f'<mask id="m{uid}" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="#fff"/>'
                  f'<path d="{shape.outline}" transform="translate({-a:.1f} {-b:.1f})" fill="#000"/></mask>')
@@ -1044,8 +1092,8 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     # seams lie on the body, under anything folded over it (a collar covers the top of the placket)
     g.append(f'<g clip-path="url(#{clip})">')
     # a seam sinks into a thick cloth: a soft band of shade beside it
-    sunk = (lambda d: f'<path d="{d}" transform="translate({depth * 0.3:.1f} {depth * 0.55:.1f})" fill="none" '
-            f'stroke="{d_col}" stroke-width="{depth * 1.1:.1f}" stroke-linecap="round" stroke-linejoin="round" '
+    sunk = (lambda d: f'<path d="{d}" transform="translate({depth * 0.2:.1f} {depth * 0.35:.1f})" fill="none" '
+            f'stroke="{d_col}" stroke-width="{depth * 0.6:.1f}" stroke-linecap="round" stroke-linejoin="round" '
             f'opacity="{d_op - 0.02:.2f}"/>') if depth else (lambda d: "")
     for d in shape.seams:
         g.append(sunk(d))
@@ -1114,19 +1162,8 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     pins = [(x, y, r, button) for x, y, r in shape.dots] + [(x, y, r, stud) for x, y, r in shape.snaps]
     if not shape.fronts:
         g += [draw(x, y, r) for x, y, r, draw in pins]
-    if spec.halo:   # fuzz: fibres standing off the edge, then a slightly ragged outline
-        defs += (f'<filter id="z{uid}" x="-5%" y="-5%" width="110%" height="110%">'
-                 '<feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="1" seed="7"/>'
-                 '<feDisplacementMap in="SourceGraphic" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter>'
-                 f'<filter id="y{uid}" x="-5%" y="-5%" width="110%" height="110%">'
-                 '<feTurbulence type="fractalNoise" baseFrequency="1.4" numOctaves="1" seed="3"/>'
-                 '<feDisplacementMap in="SourceGraphic" scale="2.2" xChannelSelector="R" yChannelSelector="G"/></filter>')
-        fz = shade(base, 0.08 if dark_item else (-0.13 if luminance(base) > 0.8 else -0.06))
-        g.append(f'<path d="{shape.outline}" fill="none" stroke="{fz}" stroke-width="{max(o_w, 2) + 3.5:.1f}" '
-                 f'stroke-linejoin="round" filter="url(#z{uid})"/>')
     if o_w:
-        rag = f' filter="url(#y{uid})"' if spec.halo else ""
-        g.append(f'<path d="{shape.outline}" fill="none" stroke="{o_stroke}" stroke-width="{o_w:.2f}" stroke-linejoin="round"{rag}/>')
+        g.append(f'<path d="{inked}" fill="none" stroke="{o_stroke}" stroke-width="{o_w:.2f}" stroke-linejoin="round"{ends}/>')
         for part in shape.parts:
             if part.role == "sole":
                 g.append(f'<path d="{part.d}" fill="none" stroke="{o_stroke}" stroke-width="{o_w * 0.7:.1f}" stroke-linejoin="round"/>')
@@ -1142,8 +1179,7 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
     # sleeves and sides stay put. The inside of the back shows between the fronts and inside the neck.
     edge, slit = shape.fronts
     cx = W / 2
-    half = (shape.body_box[2] - shape.body_box[0]) / 2
-    run = [(edge[0][0], -60.0)] + list(edge) + [(edge[-1][0], H + 60.0)]
+    run, half, turn = _swung(shape)
     full = []                                   # the same edge, with a point wherever it crosses the centre line
     for a, b in zip(run, run[1:]):
         full.append(a)
@@ -1151,8 +1187,6 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
             t = (cx - a[0]) / (b[0] - a[0])
             full.append((cx, a[1] + (b[1] - a[1]) * t))
     full.append(run[-1])
-    past = max(0.0, cx - min(x for x, _ in edge))             # how far a front reaches past the centre
-    turn = max(0.5, (half - shape.apart * half) / (half + past))   # the fronts end up about a fifth of the chest apart
     hinge = {+1: cx + half, -1: cx - half}
     mat = {side: f"matrix({turn:.4f} 0 0 1 {hinge[side] * (1 - turn):.2f} 0)" for side in (+1, -1)}
     flip = f"matrix(-1 0 0 1 {2 * cx:.1f} 0)"
@@ -1205,7 +1239,7 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
             fastenings.append(draw(*placed(+1 if x >= cx else -1, x, y), r))
 
     back = (f'<path d="{shape.outline}" fill="{paint}"/><path d="{shape.outline}" fill="{in_c}" opacity="{in_op}"/>'
-            + (f'<path d="{shape.outline}" fill="none" stroke="{o_stroke}" stroke-width="{o_w:.2f}" stroke-linejoin="round"/>' if o_w else "")
+            + (f'<path d="{inked}" fill="none" stroke="{o_stroke}" stroke-width="{o_w:.2f}" stroke-linejoin="round"{ends}/>' if o_w else "")
             + "".join(behind_neck)
             # the inside of the neck follows the collar as each front swings
             + f'<g transform="{mat[-1]}"><g clip-path="url(#kl{uid})">{inside}</g></g>'
@@ -1216,6 +1250,13 @@ def _draw(spec: Spec, style: str, uid: str, layered: bool = False, dy: float | N
               f'<g transform="{flip}">{collar}{front_edge}</g></g>'
               f'<g transform="{mat[+1]}"><g clip-path="url(#kr{uid})">{cloth}</g>{collar}{front_edge}</g>'   # the top front
               + "".join(fastenings))
+    if layered:   # worn: the inside of its back hangs behind him, in shade; and each front's shade on what is under it,
+        # wider from the left one (the light is from the left)
+        back += f'<path d="{shape.outline}" fill="#000" opacity="{BACK_SHADE}"/>'
+        fall = "".join(f'<g transform="{mat[side]}"><path d="{poly(edge, close=False)}" fill="none" stroke="#000" '
+                       f'stroke-width="{2 * w / turn:.1f}" stroke-linejoin="round"' + (f' transform="{flip}"' if side < 0 else "") + "/></g>"
+                       for side, w in ((-1, FRONT_CAST_PX), (+1, FRONT_CAST_PX * 0.45)))
+        fronts = f'<g clip-path="url(#{clip})" opacity="{FRONT_CAST}">{fall}</g>' + fronts
     back, fronts = g[0] + behind + back + "</g>", g[0] + fronts + "</g>"
     # a garment underneath can show anywhere inside this one's outline (the fronts and sleeves then cover most
     # of it), below its hem as wide as the body, and above its collar as wide as the neck

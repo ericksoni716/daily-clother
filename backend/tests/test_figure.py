@@ -655,11 +655,12 @@ def _clear(pt, poly, margin: float) -> bool:
 
 
 def test_the_wearer_is_drawn_first_behind_every_garment():
+    """On the card: the shade he stands on, then the wearer, then his clothes."""
     for name, pieces in OUTFITS.items():
         svg = figure(pieces, uid="q")
         body = svg[svg.index("</defs>"):]
-        first = re.search(r'rx="18" fill="[^"]+"/>(<[^>]+>)', body).group(1)
-        assert first == '<g id="qm">', name
+        ground, first = re.search(r'rx="18" fill="[^"]+"/>(<[^>]+>)(<[^>]+>)', body).groups()
+        assert ground.startswith('<ellipse data-part="ground"') and first == '<g id="qm">', name
         group = body[body.index('<g id="qm">'):]
         assert group.index(f'fill="{fig.SKIN}"') < group.index(pieces["bottom"].color_hex)   # skin, then the clothes
     assert 'id="qm"' not in figure(dict(shoes=SNEAKERS), uid="q")   # shoes alone: nobody to wear them
@@ -906,7 +907,7 @@ def test_an_oversized_hoodie_is_roomy_and_gathered_at_its_cuffs_and_hem():
         c = loose.point(s.cuff)
         assert abs((c[0] - start[0]) * d[0] + (c[1] - start[1]) * d[1] - length) <= 1.0 * K_PX
     # the hood lies on the shoulders behind the neck: up beside the jaw, and out past the neck
-    hood = [q for part in loose.shape.behind for q in _flat(part.d, loose.transforms[0])]
+    hood = [q for q in _flat(loose.shape.outline, loose.transforms[0]) if q[1] < fig.CHIN_Y + 3 * K_PX]
     assert fig.CHIN_Y - 8 * K_PX < min(y for _, y in hood) < fig.CHIN_Y
     assert max(x for x, _ in hood) - CX > 2 * fig.NECK_HALF_CM * K_PX
 
@@ -1220,7 +1221,8 @@ def test_a_rain_shells_hood_lies_down_on_its_shoulders_and_a_hoodies_stands_up()
     for p, highest in (({"neck": "hood", "hood": "down"}, 25.0), ({"neck": "hood"}, 90.0)):
         s = templates.build("top", p)
         ny = s.anchors["neck"][1]
-        top = min(y for part in s.behind for _, y in _flat(part.d))
+        # a shell's lowered hood lies behind the collar; a hoodie's is one piece with its top, in its outline
+        top = min(y for d in [part.d for part in s.behind] or [s.outline] for _, y in _flat(d))
         assert ny - top <= highest, (p, ny - top)
     assert ny - top > 60   # the hoodie's, up
 
@@ -1251,7 +1253,9 @@ FLAT_LAYS = [("tee", {"sleeve": "short"}), ("tee", {"sleeve": "short", "fit": "s
 def test_fitting_garments_on_the_wearer_leaves_the_flat_drawings_byte_for_byte_alone():
     """The garments are fitted to the wearer only in the figure: the items' own drawings (closet tiles, the item
     page, the coverage sheets) are exactly what they were before the figure fitted them (digest taken at a389de3;
-    taken again on 16 November, when an ordinary set-in sleeve lost its armhole seam: DRAWING_VERSION 17).
+    taken again on 16 November, when an ordinary set-in sleeve lost its armhole seam: DRAWING_VERSION 17;
+    and on 21 December, when tops and trousers gained their light and folds, a hood became one piece with its top and a
+    fuzzy cloth's edge became short fibres: DRAWING_VERSION 22. The shoes and boots here came out the same to the byte).
     A deliberate change to the item drawings (with DRAWING_VERSION raised) updates this digest."""
     import hashlib
 
@@ -1259,7 +1263,7 @@ def test_fitting_garments_on_the_wearer_leaves_the_flat_drawings_byte_for_byte_a
     h = hashlib.sha256()
     for category, silhouette in FLAT_LAYS:
         h.update((svg_from_fields(category, "#6b4a32", None, silhouette, uid="f") or "-").encode())
-    assert h.hexdigest() == "725f780c8432a4ebd1eb191cb1bcb1e8d24c6a0aa9dab8611e7cdabb540f50fa"
+    assert h.hexdigest() == "84f3b048bf7037e112c671fa6a7ccde649a5d8958f35fdf6c8ac12c7c1b56ce0"
     # drawing a garment with its own template's shape passed in is drawing it as it is
     spec = plan(dict(base=SHIRT)).get("base").spec
     params = spec.params if not spec.weight or "weight" in spec.params else {**spec.params, "weight": spec.weight}
@@ -1269,7 +1273,8 @@ def test_fitting_garments_on_the_wearer_leaves_the_flat_drawings_byte_for_byte_a
 def test_wrapping_a_scarf_round_him_leaves_the_flat_scarves_and_hoods_alone():
     """The scarf's worn layers and the rain shell's lowered hood are their own drawings: every scarf's and the
     hoodie's own drawing is what it was before (digest taken at 4ef22e2; taken again on 16 November, when the
-    hoodie's ordinary set-in sleeve lost its armhole seam)."""
+    hoodie's ordinary set-in sleeve lost its armhole seam, and on 21 December, when the hoodie's hood was drawn anew
+    and a fuzzy cloth's edge, the cashmere's, became short fibres: the other five came out the same to the byte)."""
     import hashlib
 
     from closet.drawing.item import svg_from_answer
@@ -1277,7 +1282,7 @@ def test_wrapping_a_scarf_round_him_leaves_the_flat_scarves_and_hoods_alone():
     for kind in ("long_knit", "woven_wool", "cashmere", "silk", "bandana", "neck_gaiter"):
         h.update(svg_from_answer(answer("scarf", accessory="scarf", accessory_kind=kind), "#b8332e", uid="f").encode())
     h.update(svg_from_answer(answer("hoodie", {"neck": "hood"}), "#8b8e92", uid="f").encode())
-    assert h.hexdigest() == "7c719f464a6dd423ccd0bdf92c1a140a8b6720ee641ece7213de56797b182aea"
+    assert h.hexdigest() == "1072a9e38de3bf11caa02e2ad330df0310b5530ae63f39cdd36489c2fbf9223e"
 
 
 # ------------------------------------------------------------------ as worn: fit and length
@@ -1549,7 +1554,7 @@ def test_his_sleeves_hang_in_front_of_an_open_jacket():
     assert 'data-part="armhole"' not in svg   # ordinary set-in sleeves: no armhole seam (16 November)
     big = plan(dict(base=BIG_TEE)).get("base").spec.params   # a dropped shoulder: the seam marks it
     assert templates.seam_shows(big.get("shoulder", "set-in"), tuple(big.get("colorblock") or ()))
-    assert svg.count("data-part") == 0 and 'data-part="armhole"' in figure(dict(base=BIG_TEE, bottom=TROUSERS), uid="k")
+    assert 'data-part="armhole"' in figure(dict(base=BIG_TEE, bottom=TROUSERS), uid="k")
     assert len(set(re.findall(r'<mask id="([^"]+)"', svg))) == len(re.findall(r'<mask id="([^"]+)"', svg))
 
 
@@ -1626,6 +1631,10 @@ def test_a_dropped_shoulder_rounds_into_its_sleeve():
         while pts[i][0] > CX + (fig.NECK_HALF_CM + 3) * K_PX:   # back along the shoulder line, toward the neck
             line.insert(0, pts[i])
             i -= 1
+        # a hoodie's outline comes down the side of its hood: its shoulder line starts at the hood's foot
+        down = [n for n, (a, b) in enumerate(zip(line, line[1:], strict=False))
+                if b[0] < CX + (fig.SHOULDER_HALF_CM - 3) * K_PX and b[1] - a[1] > b[0] - a[0]]
+        line = line[down[-1] + 1:] if down else line
         turns = [math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) for a, b in zip(line, line[1:], strict=False)
                  if math.dist(a, b) > 1]
         assert max(b - a for a, b in zip(turns, turns[1:], strict=False)) < 28, (piece.category, [round(t) for t in turns])
@@ -1667,10 +1676,11 @@ def test_a_sleeve_moved_past_its_armhole_keeps_its_ends():
     assert fig._past_armhole("M 0,0 L 5,5 Z") == "M 0,0 L 5,5 Z"   # no armhole: unchanged
 
 
-def test_a_fuzzy_tops_sleeves_keep_its_ink_outline_and_soft_fuzz_on_the_figure():
-    """A fuzzy cloth (flannel, fleece) is outlined twice: a soft fuzz in a shade of the cloth, blurred by a filter,
-    then the ink line. Over the arms, each sleeve's edge is drawn again along the sleeve: both lines, each as it is, not
-    the fuzz alone as a solid band (it once took the first outline it found, the fuzz, without its filter)."""
+def test_a_fuzzy_tops_sleeves_keep_their_ink_outline_and_its_fibres_lie_under_the_cloth():
+    """A fuzzy cloth (flannel, fleece) has short fibres standing off its edge, drawn under the cloth, then the ink
+    line. Over the arms each sleeve's edge is drawn again: the ink line alone, never a run of fuzz along it, which
+    would lie across the body (it once came out as a solid band there). Until 21 December the fuzz was a blurred line,
+    which this checked for its filter."""
     import json
 
     from closet.config import bundle_dir
@@ -1685,9 +1695,9 @@ def test_a_fuzzy_tops_sleeves_keep_its_ink_outline_and_soft_fuzz_on_the_figure()
             i = start + m.end()
             break
     edges = re.findall(r'<path d="M [^"]*" fill="none"( stroke="[^"]*" stroke-width="[^"]*"[^>]*)/>', svg[start:i])
-    tid = re.search(r'url\(#sl([a-z0-9]+)\)', svg[start:]).group(1)
-    ink = [e for e in edges if f'stroke="{illustrate.INK}"' in e]
-    fuzz = [e for e in edges if f'stroke="{illustrate.INK}"' not in e and "#fff" not in e   # not the seams on it
-            and float(re.search(r'stroke-width="([0-9.]+)"', e).group(1)) > 5]
-    assert ink and all(f'filter="url(#y{tid}v)"' in e for e in ink)    # the ink line, a little ragged as on the drawing
-    assert fuzz and all(f'filter="url(#z{tid}v)"' in e for e in fuzz)  # the fuzz, blurred, never a plain band
+    wide = [e for e in edges if float(re.search(r'stroke-width="([0-9.]+)"', e).group(1)) > 3.5 and "#fff" not in e]
+    assert len(wide) == 2 and all(f'stroke="{illustrate.INK}"' in e and "dasharray" not in e for e in wide)   # one a sleeve
+    fuzz = [m.start() for m in re.finditer(r'stroke-dasharray="0.8 ', svg)]
+    top = plan({"base": Piece("shirt", flannel, "#2f4f6f", "green", "plaid", {})}).get("base")
+    cloth = svg.index(f'<path d="{top.shape.outline}" fill="#')
+    assert fuzz and all(svg.index("</defs>") < f < cloth for f in fuzz)

@@ -14,6 +14,13 @@ owner; see `DECISIONS.md`, "How the work is organised").
 What a finished piece of work left undone, newest first. Any agent may add a line here (and
 only here); take a line out when it is done.
 
+- **The drawing and the dressing looked at again** (21 December; DECISIONS, the section of that name). Two of its
+  choices wait for the owner's word there: folds on the cloth, and a layer coming down onto him where it faded in.
+  Left: the tan shirt's collar under a coat shows a straight cut at its outer corners; a sleeveless knit's armhole
+  line has a tiny nub where it meets the side; suede's marks on a closet tile do not follow the edge round; where a
+  cutaway coat's front meets its hem, the line between them breaks for a pixel. On Today a swap builds a new outfit,
+  so he is dressed again from the start; only a trip's day, a checked piece's outfits asked for again, and a redrawn
+  piece change in place.
 - **A starting copy holds its port first; a launch asks a busy copy again** (29 November; DECISIONS, the rows "A
   starting copy holds its port before it opens the closet" and the two after it). Left: why a running copy can
   take longer than 1.5 seconds to answer `/api/health` is not known and was not measured (the answer reads the

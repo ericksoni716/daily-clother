@@ -62,11 +62,11 @@ HAT_BAND = {"cap": {"": -5.6},
             "beanie": {"cuffed": -3.6, "fisherman": -6.4, "trapper": -3.6, "beret": -6.0, "": -3.6},
             "brimmed_hat": {"fedora": -5.2, "trilby": -5.9, "panama": -5.2, "wide_brim": -5.2, "cowboy": -5.2,
                             "boater": -6.0, "bucket": -6.6, "flat_cap": -5.0, "newsboy": -5.0, "": -5.2}}
-# a bag carried in the hand: where the hand holds it (template cm: its fingers come down over the bag's top), how far it is turned so that point is on top,
-# and how much as wide it is drawn (carried at the side, its face is turned away from us; a dopp kit hangs by its
-# end loop, its narrow side to us)
-HELD = {"briefcase": ((0.0, 8.0), 0.0, 0.45), "duffel": ((0.0, 8.6), 0.0, 0.45), "pouch": ((16.6, 9.5), -90.0, 1.0)}
-GRIP_CM = 10.5          # the hand closes round a handle this far down it (the hand's own cm, HAND)
+# a bag carried in the hand: where the hand holds it (template cm: the inside of its handle's top, which his fingers
+# close round, so the bag hangs below them), how far it is turned so that point is on top, and how much as wide it is
+# drawn (carried at the side, its face is turned away from us; a dopp kit hangs by its end loop, its narrow side to us)
+HELD = {"briefcase": ((0.0, 4.1), 0.0, 0.45), "duffel": ((0.0, 1.6), 0.0, 0.45), "pouch": ((16.6, 9.5), -90.0, 1.0)}
+GRIP_CM = 11.5          # the hand closes round a handle this far down it (the hand's own cm, HAND)
 STRAP_CM = 3.4          # a bag's shoulder strap, wide
 TOTE_HANDLE_CM = 1.6    # ...and a tote's handles (as wide as where they are sewn on, seen turned away)
 PACK_STRAP_CM = 5.6     # a backpack's shoulder straps, at the top

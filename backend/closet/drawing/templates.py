@@ -54,6 +54,14 @@ class Shape:
     # opens an outer layer further over a layer worn open under it, and that one less)
     apart: float = 0.21
     tailored: bool = False   # a tailored jacket or coat: its buttons and inside are drawn to stand out on any cloth
+    # the outline as it is inked, when that is not all of it (worn, the back of a neckline is behind the neck)
+    edge: str | None = None
+    # how the cloth hangs (`drape`), flat shapes of shade on the body (None: not worked out yet, laid flat) and, worn,
+    # on the sleeves
+    shades: list[str] | None = None
+    sleeve_shades: list[str] = field(default_factory=list)
+    worn: bool = False          # fitted to the wearer
+    sleeve_only: bool = False   # only a worn top's sleeves, drawn again over its body
 
 
 def _f(v: float) -> str:
@@ -589,10 +597,11 @@ def top(**kw) -> Shape:
         neck_path = f"L {_pt(TL)} Q {_pt((CX, ny - rise - 12.5))} {_pt(TR)} L {_pt(N)}"
     else:
         neck_path = f"Q {_pt((CX, back_neck_y))} {_pt(N)}"
-    if sleeved:
-        outline = f"M {_pt(N)} L {_pt(S)} {arm} {side_r} {hem} {arm_l} L {_pt(_mirror(N))} {neck_path} Z"
-    else:
-        outline = f"M {_pt(N)} L {_pt(S)} {arm} {side_r} {hem} {arm_l} L {_pt(_mirror(N))} {neck_path} Z"
+    hooded = neck == "hood" and p.get("hood") != "down"
+    root = N                                         # where the shoulder line leaves the neck
+    if hooded:   # the hood is part of the silhouette: it rises off the shoulder line, out from the neck
+        root, neck_path = _hood_edge(N, S, ny, p.get("hood") == "worn")
+    outline = f"M {_pt(root)} L {_pt(S)} {arm} {side_r} {hem} {arm_l} L {_pt(_mirror(root))} {neck_path} Z"
     outline = " ".join(outline.split())
     Sl, Al, Hl, Nl = _mirror(S), _mirror(A), _mirror(Hc), _mirror(N)
 
@@ -604,7 +613,7 @@ def top(**kw) -> Shape:
     sh.body_box = (CX - chest, sy, CX + chest, hy)
     xs = [float(x) for x, _ in re.findall(r"(-?[\d.]+),(-?[\d.]+)", outline)]
     xmax = max(max(xs), 2 * CX - min(xs))
-    top_y = {"hood": ny - 74, "turtle": ny - 34, "roll": ny - 34, "mock": ny - 20}.get(neck, ny - 4)
+    top_y = {"hood": ny - (34 if p.get("hood") == "worn" else 90 if hooded else 21), "turtle": ny - 34, "roll": ny - 34, "mock": ny - 20}.get(neck, ny - 4)
     if collar:
         top_y = ny - rise - 9
     sh.bbox = (2 * CX - xmax, top_y, xmax, hem_bottom + 2)
@@ -632,7 +641,9 @@ def top(**kw) -> Shape:
     lapel_front = None           # for open collars: (break y, overlap) of the closure under the lapels
     ml = _mirror
     sides = ((lambda v: v, "r"), (_mirror, "l"))
-    if neck in ("crew", "hood", "scoop"):
+    if hooded:
+        front_bottom = _hood_front(sh, N, root, ny, bs, p.get("hood") == "worn")
+    elif neck in ("crew", "hood", "scoop"):
         dip = (24 if sleeved else 36) + (12 if neck == "scoop" else 0)
         front_bottom = ny + dip
         sh.parts.append(Part(
@@ -803,13 +814,6 @@ def top(**kw) -> Shape:
         sh.behind.append(Part(rim, "shade"))
         sh.lines.append(f"M {_pt((CX - 9, front_bottom + 4))} L {_pt((CX - 11, front_bottom + 52))}")
         sh.lines.append(f"M {_pt((CX + 9, front_bottom + 4))} L {_pt((CX + 11, front_bottom + 52))}")
-    elif neck == "hood":
-        hood = (f"M {_pt((Nl[0] - 14, ny + 8))} C {_pt((CX - 70, ny - 60))} {_pt((CX - 38, ny - 84))} {_pt((CX, ny - 84))} "
-                f"C {_pt((CX + 38, ny - 84))} {_pt((CX + 70, ny - 60))} {_pt((N[0] + 14, ny + 8))} Z")
-        sh.behind.append(Part(hood, "trim"))
-        sh.lines.append(f"M {_pt((CX - 9, front_bottom + 4))} L {_pt((CX - 11, front_bottom + 52))}")
-        sh.lines.append(f"M {_pt((CX + 9, front_bottom + 4))} L {_pt((CX + 11, front_bottom + 52))}")
-
     blocks = tuple(p.get("colorblock") or ())
     if "collar" in blocks and collar:
         for q in sh.parts:
@@ -1160,6 +1164,53 @@ def top(**kw) -> Shape:
     if p.get("belt"):
         _belt(sh, wy, hh, p["belt"])
     return sh
+
+
+def _hood_edge(N, S, ny, worn):
+    """A hood's edge as part of a top's outline: (the point of the shoulder line it rises from, the path from the same
+    point on the left up over the hood and back down to it). Laid flat it stands up; `worn` it has fallen back, a
+    roll of cloth lying on the shoulders behind the neck."""
+    out = 22 if worn else 7
+    t = out / (S[0] - N[0])
+    root = (N[0] + out, N[1] + (S[1] - N[1]) * t)
+    if worn:
+        side, top = [(53, ny - 7), (46, ny - 21), (27, ny - 25)], ny - 33
+    else:
+        side, top = [(51, ny - 18), (62, ny - 74), (24, ny - 84)], ny - 91
+    (a, b, c), m = [(CX + x, y) for x, y in side], _mirror
+    return root, f"C {_pt(m(a))} {_pt(m(b))} {_pt(m(c))} Q {_pt((CX, top))} {_pt(c)} C {_pt(b)} {_pt(a)} {_pt(root)}"
+
+
+def _hood_front(sh, N, root, ny, bs, worn):
+    """What shows of a hood within its edge: its opening, with the lining at the back of it (role "hole"), the seam
+    that joins it to the body, its hem's stitching, and the cords out of the hem. Returns the bottom of the
+    opening, where a zip or the cords start."""
+    low = ny + 25
+    m = _mirror
+    if worn:   # the sides roll down round the neck and meet at the front
+        side = [((CX + 17, low - 7), (CX + 30, ny + 10), (CX + 31, ny - 2)), ((CX + 32, ny - 12), (CX + 26, ny - 19), (CX + 15, ny - 21))]
+        top = (CX, ny - 25)
+        seam = f"M {_pt(m((root[0] - 4, root[1] + 2)))} Q {_pt((CX - 25, ny + 40))} {_pt((CX, ny + 43))} Q {_pt((CX + 25, ny + 40))} {_pt((root[0] - 4, root[1] + 2))}"
+    else:      # the opening faces the front, narrow at the chin
+        side = [((CX + 12, low - 10), (CX + 33, ny + 2), (CX + 34, ny - 28)), ((CX + 35, ny - 54), (CX + 22, ny - 68), (CX + 10, ny - 70))]
+        top = (CX, ny - 72)
+        seam = f"M {_pt(m((root[0] - 1, root[1] + 2)))} Q {_pt((CX - 21, ny + 34))} {_pt((CX, ny + 39))} Q {_pt((CX + 21, ny + 34))} {_pt((root[0] - 1, root[1] + 2))}"
+    right = " ".join(f"C {_pt(a)} {_pt(b)} {_pt(c)}" for a, b, c in side)
+    ends = [(CX, low)] + [c for _, _, c in side]
+    left = " ".join(f"C {_pt(m(b))} {_pt(m(a))} {_pt(m(e))}" for (a, b, _), e in zip(side[::-1], ends[-2::-1], strict=True))
+    hole = f"M {_pt((CX, low))} {right} Q {_pt(top)} {_pt(m(side[-1][2]))} {left} Z"
+    sh.parts.append(Part(hole, "hole"))
+    if not worn:   # the lining's middle seam, down the back of the hood
+        sh.parts.append(Part(f"M {_pt((CX, ny - 71))} L {_pt((CX, ny - 6))}", "edge"))
+    sh.parts.append(Part(hole, "edge"))
+    sh.lines.append(seam)
+    for q in (lambda v: v, m):
+        if worn:   # the roll's own fold, over the shoulder
+            sh.folds.append(f"M {_pt(q((CX + 47, ny + 3)))} C {_pt(q((CX + 45, ny - 8)))} {_pt(q((CX + 40, ny - 14)))} {_pt(q((CX + 33, ny - 17)))}")
+        x = CX + 10
+        sh.lines.append(f"M {_pt(q((x, low + 7)))} L {_pt(q((x + 1.5, low + 54)))}")   # the cords, a tip at each end
+        sh.lines.append(f"M {_pt(q((x - 0.4, low + 54)))} L {_pt(q((x + 3.4, low + 54)))} L {_pt(q((x + 3.4, low + 61)))} L {_pt(q((x - 0.4, low + 61)))} Z")
+    return low
 
 
 def _belt(sh, y, half, kind=True):
@@ -1694,7 +1745,7 @@ def _pockets(sh, kind, sy, hy, hh, hs, hem, cuff, A, rib_h, lapel_front, block=F
         patch(CX + hh - 14 - w, hy - 86, w, 52)
         patch(CX - hh + 14, hy - 86, w, 52)
     if kind == "kangaroo":   # a hoodie's pouch: slanted openings either side
-        y1 = hy - (18 if hem == "rib" else 8)
+        y1 = hy - (rib_h if hem == "rib" else 8)
         y0, wt_, wb = y1 - 76, 36.0, min(54.0, hh - 22)
         sh.lines.append(f"M {_pt((CX - wt_, y0))} L {_pt((CX + wt_, y0))} L {_pt((CX + wb, y0 + 40))} L {_pt((CX + wb, y1))} "
                         f"M {_pt((CX - wt_, y0))} L {_pt((CX - wb, y0 + 40))} L {_pt((CX - wb, y1))}")

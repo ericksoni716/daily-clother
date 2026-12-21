@@ -57,7 +57,8 @@ def demo_rows() -> dict[str, dict]:
     items = json.loads(DEMO.read_text(encoding="utf-8"))["items"]
     return {it["name"]: {"id": it["id"], "category": it["category"], "color": it["color"], "color_hex": it["color_hex"],
                          "pattern": it["pattern"], "silhouette": json.dumps(it.get("silhouette") or {}), "source": "{}",
-                         "tag_answer": json.dumps(it["answer"]) if it.get("answer") else None}
+                         "tag_answer": json.dumps(it["answer"]) if it.get("answer") else None,
+                         "pattern_fill": json.dumps(it["pattern_fill"]) if it.get("pattern_fill") else None}
             for it in items}
 
 

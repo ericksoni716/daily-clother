@@ -19,6 +19,7 @@ from .templates import CX, Part, Shape
 
 Point = tuple[float, float]
 PAIR = re.compile(r"(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)")
+COMMAND = re.compile(r"([MLQCZ])([^MLQCZ]*)")
 
 
 def _f(v: float) -> str:
@@ -143,19 +144,31 @@ class Sleeve:
         return _bilinear((self.shoulder, self.outer, self.inner, self.armpit), u, v)
 
 
+CUFF_NEAR_PX = 8.0   # corners this near the end of a sleeve are its opening's (a mitred cuff's cut corner among them)
+
+
 def sleeves(shape: Shape) -> list[Sleeve]:
-    """The sleeves of a top's Shape, flat or fitted: a fitted sleeve's straight edges may have been cut into pieces
-    (`split_lines`), and its corners are then the last point of each of its first three L commands."""
+    """The sleeves of a top's Shape, flat or fitted. A sleeve's path is its shoulder's round, its edges (to the outer
+    corner of its opening, across it, and up to the underarm; a fitted sleeve's may be cut into pieces or drawn as
+    curves, `split_lines` and `smooth`, one command to an edge), and its armhole. A puffer's edges swell between
+    its channels and a mitred cuff's corner is cut, so theirs are more than three: the opening's corners are then
+    the first and the last of those at its end."""
     out = []
-    for d, _ in shape.sleeves:
-        pairs = [(float(a), float(b)) for a, b in PAIR.findall(d)]
-        lines = [PAIR.findall(args) for cmd, args in re.findall(r"([MLQCZ])([^MLQCZ]*)", d) if cmd == "L"]
-        corners = [(float(pts[-1][0]), float(pts[-1][1])) for pts in lines if pts]
-        if len(pairs) < 6 or len(corners) < 3:
+    for d, deg in shape.sleeves:
+        cmds = [(cmd, [(float(a), float(b)) for a, b in PAIR.findall(args)]) for cmd, args in COMMAND.findall(d)]
+        edges = [pts[-1] for cmd, pts in cmds[2:] if cmd in "LC" and pts][:-1]   # the last curve is the armhole
+        if sum(len(pts) for _, pts in cmds) < 6 or len(edges) < 3:
             continue
+        outer, inner = edges[0], edges[1]
+        if len(edges) > 3:
+            down = (-math.sin(math.radians(deg)), math.cos(math.radians(deg)))
+            along = [x * down[0] + y * down[1] for x, y in edges[:-1]]
+            at_end = [q for q, a in zip(edges, along, strict=False) if a > max(along) - CUFF_NEAR_PX]
+            if len(at_end) > 1:
+                outer, inner = at_end[0], at_end[-1]
         poly = points(d)
         side = 1 if sum(x for x, _ in poly) / len(poly) > CX else -1
-        out.append(Sleeve(poly, side, pairs[0], *corners[:3]))
+        out.append(Sleeve(poly, side, cmds[0][1][0], outer, inner, edges[-1]))
     return out
 
 
@@ -241,3 +254,297 @@ def warp(shape: Shape, fn: Callable[[Point], Point], deg: Callable[[float], floa
         seams=[path(d) for d in shape.seams], folds=[path(d) for d in shape.folds],
         snaps=[(*fn((x, y)), r * radius) for x, y, r in shape.snaps],
         blocks=[path(d) for d in shape.blocks], fronts=fronts)
+
+
+# ------------------------------------------------------------------ curves
+
+CORNER_DEG = 24.0     # a run of straight pieces turning more than this at a point has a corner there; less is a curve
+THIN_PX = 0.2         # points of a run nearer than this to the line without them are left out of its curve
+
+
+def _thin(pts: list[Point], near: float = THIN_PX) -> list[Point]:
+    """The run without the points that say nothing (nearer than `near` to the line drawn without them)."""
+    if len(pts) < 3:
+        return pts
+    i = max(range(1, len(pts) - 1), key=lambda i: _seg_dist(pts[i], pts[0], pts[-1]))
+    if _seg_dist(pts[i], pts[0], pts[-1]) <= near:
+        return [pts[0], pts[-1]]
+    return _thin(pts[:i + 1], near)[:-1] + _thin(pts[i:], near)
+
+
+def _toward(a: Point, b: Point) -> Point:
+    d = math.dist(a, b) or 1.0
+    return ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
+
+
+def _through(pts: list[Point], first: Point | None = None, last: Point | None = None) -> list[Point]:
+    """The control points of one smooth curve through a run's points (C's "c1 c2 p" for each stretch), setting off
+    along `first` and arriving along `last` when they are given."""
+    n = len(pts)
+    along = [_toward(pts[max(0, i - 1)], pts[min(n - 1, i + 1)]) for i in range(n)]
+    if n > 2:   # at its ends, the way the curve through the next point goes there
+        for i, j in ((0, 1), (n - 1, n - 2)):
+            c = _toward(pts[min(i, j)], pts[max(i, j)])
+            t = along[j]
+            k = 2 * (c[0] * t[0] + c[1] * t[1])
+            along[i] = (k * c[0] - t[0], k * c[1] - t[1])
+    along[0], along[-1] = first or along[0], last or along[-1]
+    out = []
+    for a, b, ta, tb in zip(pts, pts[1:], along, along[1:], strict=False):
+        h = math.dist(a, b) / 3
+        out += [(a[0] + ta[0] * h, a[1] + ta[1] * h), (b[0] - tb[0] * h, b[1] - tb[1] * h), b]
+    return out
+
+
+def _runs(pts: list[Point]) -> list[list[Point]]:
+    """A run cut at its corners (CORNER_DEG)."""
+    out, start = [], 0
+    for i in range(1, len(pts) - 1):
+        a, b = _toward(pts[i - 1], pts[i]), _toward(pts[i], pts[i + 1])
+        if a[0] * b[0] + a[1] * b[1] < math.cos(math.radians(CORNER_DEG)):
+            out.append(pts[start:i + 1])
+            start = i
+    return out + [pts[start:]]
+
+
+def _written(pts: list[Point]) -> str:
+    return " ".join(f"{_f(x)},{_f(y)}" for x, y in pts)
+
+
+def _drawn(run: list[Point]) -> str:
+    """One command through a run of points: straight, or a curve that keeps the run's corners."""
+    pieces = [_thin(piece) for piece in _runs(run)]
+    if all(len(piece) == 2 for piece in pieces):
+        return "L " + _written([piece[1] for piece in pieces])
+    return "C " + _written([q for piece in pieces for q in _through(piece)])
+
+
+def smooth(d: str, edges: bool = False, above: float = math.inf) -> str:
+    """The path with its runs of straight pieces drawn as curves through the same points, their corners kept: what a
+    warp bends is cut into short straight pieces first (`split_lines`), and close up those showed as facets.
+    Consecutive L commands are one run; with `edges` each stays a command of its own (a sleeve's edges are told
+    apart by them, `sleeves`). Only what is `above` a height is drawn anew: a hem stays as it was put on the shoe."""
+    out: list[str] = []
+    run: list[Point] = []
+
+    def flush():
+        nonlocal run
+        n = 0
+        while n < len(run) - 1:
+            low = max(run[n][1], run[n + 1][1]) > above
+            m = n + 1
+            while m < len(run) - 1 and (max(run[m][1], run[m + 1][1]) > above) == low:
+                m += 1
+            out.append("L " + _written(run[n + 1:m + 1]) if low else _drawn(run[n:m + 1]))
+            n = m
+        run = run[-1:]
+
+    start: Point = (0.0, 0.0)
+    for cmd, args in COMMAND.findall(d):
+        pts = [(float(a), float(b)) for a, b in PAIR.findall(args)]
+        if cmd == "L":
+            run += [q for q in pts if not run or math.dist(q, run[-1]) > 0.05]
+            if edges:
+                flush()
+            continue
+        flush()
+        if cmd == "Z":
+            run = [start]
+        elif pts:
+            run = [pts[-1]]
+            if cmd == "M":
+                start = pts[0]
+        out.append(f"{cmd} {args.strip()}".strip())
+    flush()
+    return " ".join(out)
+
+
+# ------------------------------------------------------------------ the shoulder
+
+def _cubic(a: Point, b: Point, c: Point, d: Point, t: float) -> Point:
+    u = 1 - t
+    return tuple(u ** 3 * p + 3 * u * u * t * q + 3 * u * t * t * r + t ** 3 * s for p, q, r, s in zip(a, b, c, d, strict=True))
+
+
+def _fitted(pts: list[Point], t0: Point, t1: Point) -> tuple[Point, Point]:
+    """The two control points of the one curve nearest `pts` that sets off from the first along `t0` and arrives at
+    the last along `t1` (least squares over how far each control point is along its line, twice re-measured)."""
+    a, d = pts[0], pts[-1]
+    lengths = [0.0]
+    for p, q in zip(pts, pts[1:], strict=False):
+        lengths.append(lengths[-1] + math.dist(p, q))
+    ts = [v / lengths[-1] for v in lengths]
+    whole = lengths[-1]
+    h0 = h1 = whole / 3
+    for _ in range(3):
+        c00 = c01 = c11 = x0 = x1 = 0.0
+        for p, t in zip(pts, ts, strict=True):
+            u = 1 - t
+            b1, b2 = 3 * u * u * t, 3 * u * t * t
+            base = [(u ** 3 + b1) * i + (b2 + t ** 3) * j for i, j in zip(a, d, strict=True)]
+            r = (p[0] - base[0], p[1] - base[1])
+            v0, v1 = (t0[0] * b1, t0[1] * b1), (-t1[0] * b2, -t1[1] * b2)
+            c00 += v0[0] ** 2 + v0[1] ** 2
+            c01 += v0[0] * v1[0] + v0[1] * v1[1]
+            c11 += v1[0] ** 2 + v1[1] ** 2
+            x0 += v0[0] * r[0] + v0[1] * r[1]
+            x1 += v1[0] * r[0] + v1[1] * r[1]
+        det = c00 * c11 - c01 * c01
+        if abs(det) < 1e-9:
+            break
+        h0, h1 = (x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det
+        h0, h1 = (min(max(h, 0.15 * whole), 0.8 * whole) for h in (h0, h1))
+        b, c = (a[0] + t0[0] * h0, a[1] + t0[1] * h0), (d[0] - t1[0] * h1, d[1] - t1[1] * h1)
+        curve = [_cubic(a, b, c, d, i / 60) for i in range(61)]
+        ts = [min(range(61), key=lambda i: math.dist(curve[i], p)) / 60 for p in pts]
+    return (a[0] + t0[0] * h0, a[1] + t0[1] * h0), (d[0] - t1[0] * h1, d[1] - t1[1] * h1)
+
+
+STEP_PX = 60.0   # how far down a sleeve's outer edge, from its shoulder seam, a step in it is filled out
+
+
+def _filled(run: list[Point], side: int) -> dict[Point, Point]:
+    """The points of a sleeve's outer edge (going down it) that lie inside the line round its outermost ones, each
+    with its place on that line: the edge filled out, never drawn in, so the sleeve keeps all its room."""
+    hull: list[Point] = []
+    for q in run:
+        while len(hull) > 1 and side * ((hull[-1][0] - hull[-2][0]) * (q[1] - hull[-2][1])
+                                        - (q[0] - hull[-2][0]) * (hull[-1][1] - hull[-2][1])) <= 0:
+            hull.pop()
+        hull.append(q)
+    out = {}
+    for a, b in zip(hull, hull[1:], strict=False):
+        for q in run:
+            if a[1] < q[1] < b[1]:
+                x = a[0] + (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1])
+                if side * (x - q[0]) > 0.05:
+                    out[q] = (round(x, 1), q[1])
+    return out
+
+
+def round_shoulders(shape: Shape) -> Shape:
+    """A fitted top with each shoulder drawn as one curve, from the neck over the shoulder point and round onto the
+    sleeve. On the flat drawing the shoulder line and the round of the sleeve's head are two pieces; fitted round
+    the arm by two maps, they met at an angle and the outline showed a notch at each shoulder. The curve is the
+    one nearest the two pieces, cut where it passes the shoulder point, so the sleeve's own path still starts
+    there (and its armhole ends there)."""
+    outline, sleeves_ = shape.outline, []
+    for d, deg in shape.sleeves:
+        sleeves_.append((d, deg))
+        cmds = [(cmd, [(float(a), float(b)) for a, b in PAIR.findall(args)]) for cmd, args in COMMAND.findall(d)]
+        if len(cmds) < 6 or [c for c, _ in cmds[:3]] != ["M", "Q", "L"] or cmds[-1][0] != "Z" or cmds[-2][0] != "C":
+            continue
+        (s,), (k, p1) = cmds[0][1], cmds[1][1]
+        texts = [m.group(0).strip() for m in COMMAND.finditer(outline)]
+        parsed = [(t[0], [(float(a), float(b)) for a, b in PAIR.findall(t)]) for t in texts]
+        out_way = next((i for i, (c, pts) in enumerate(parsed) if c == "Q" and pts == [k, p1] and i > 1), None)
+        in_way = next((i for i, (c, pts) in enumerate(parsed) if c == "Q" and pts == [k, s] and i > 0), None)
+        if out_way is not None and parsed[out_way - 1][0] == "L" and parsed[out_way - 1][1][-1] == s:
+            i = out_way
+            neck = parsed[i - 2][1][-1]
+            line = [neck] + parsed[i - 1][1]
+        elif in_way is not None and in_way + 1 < len(parsed) and parsed[in_way + 1][0] == "L":
+            i = in_way
+            line = ([s] + parsed[i + 1][1])[::-1]
+            neck = line[0]
+        else:
+            continue
+        # a dropped shoulder's seam stood out in a step where its sleeve hangs from it: filled out to one line down the arm
+        now = _filled([s, p1] + [q for q in cmds[2][1] if q[1] < s[1] + STEP_PX], 1 if p1[0] > CX else -1)
+        p2, on = now.get(p1, p1), [now.get(q, q) for q in cmds[2][1]]
+        head = points(f"M {_written([s])} Q {_written([k, p2])}")[1:]
+        run = [q for n, q in enumerate(line + head) if n == 0 or q != (line + head)[n - 1]]
+        part = line[:max(2, 1 + len(line) // 2)]
+        t0, t1 = _toward(neck, part[-1]), _toward(p2, on[min(1, len(on) - 1)])
+        b, c = _fitted(run, t0, t1)
+        at = min(range(20, 96), key=lambda n: math.dist(_cubic(neck, b, c, p2, n / 100), s)) / 100
+        ab, bc, cd = ((p[0] + (q[0] - p[0]) * at, p[1] + (q[1] - p[1]) * at) for p, q in ((neck, b), (b, c), (c, p2)))
+        abc, bcd = ((p[0] + (q[0] - p[0]) * at, p[1] + (q[1] - p[1]) * at) for p, q in ((ab, bc), (bc, cd)))
+        s2 = (abc[0] + (bcd[0] - abc[0]) * at, abc[1] + (bcd[1] - abc[1]) * at)
+        abc, bcd = ((q[0] + s[0] - s2[0], q[1] + s[1] - s2[1]) for q in (abc, bcd))   # through the shoulder point itself
+        s2 = s
+        if i == out_way:
+            texts[i - 1:i + 1] = [f"C {_written([ab, abc, s2])}", f"C {_written([bcd, cd, p2])}"]
+        else:
+            texts[i:i + 2] = [f"C {_written([cd, bcd, s2])}", f"C {_written([abc, ab, neck])}"]
+        whole = [m.group(0).strip() for m in COMMAND.finditer(d)]
+        arm = cmds[-2][1]
+        whole[0], whole[1], whole[-2] = f"M {_written([s2])}", f"C {_written([bcd, cd, p2])}", f"C {_written(arm[:2] + [s2])}"
+
+        def swapped(text: str, now: dict[Point, Point] = now) -> str:
+            pts = [(float(a), float(b)) for a, b in PAIR.findall(text)]
+            return f"L {_written([now.get(q, q) for q in pts])}" if text[0] == "L" and any(q in now for q in pts) else text
+        outline = " ".join(swapped(t) for t in texts)
+        sleeves_[-1] = (" ".join(swapped(t) for t in whole), deg)
+    return replace(shape, outline=outline, sleeves=sleeves_)
+
+
+def eased(d: str) -> str:
+    """A line on the cloth (a seam, a stitch) with each of its straight pieces, cut up and bent by the warp, drawn as
+    the one curve nearest it: where two maps meet, a yoke's seam came out with a kink in it."""
+    out: list[str] = []
+    cur: Point | None = None
+    for cmd, args in COMMAND.findall(d):
+        pts = [(float(a), float(b)) for a, b in PAIR.findall(args)]
+        if cmd == "L" and cur is not None and len(pts) > 2:
+            run = [cur] + pts
+            if len(_thin(run, 0.4)) > 2:
+                near = max(1, len(run) // 3)
+                b, c = _fitted(run, _toward(run[0], run[near]), _toward(run[-1 - near], run[-1]))
+                out.append(f"C {_written([b, c, run[-1]])}")
+            else:
+                out.append(f"L {_written([run[-1]])}")
+        else:
+            out.append(f"{cmd} {args.strip()}".strip())
+        cur = pts[-1] if pts else cur
+    return " ".join(out)
+
+
+def open_neck(outline: str) -> str | None:
+    """The outline without the back of its neckline, when that is its last stretch: "... L left neck point
+    Q . . right neck point Z" (a collar's back is straight up from there instead). None when it has none."""
+    m = re.fullmatch(r"M (\S+) (.*) Q \S+ (\S+) Z", outline.strip())
+    return f"M {m[1]} {m[2]}" if m and m[1] == m[3] else None
+
+
+def inner_edge(d: str, deg: float) -> str | None:
+    """A fitted sleeve's inner edge, from its opening up to the underarm, as a path of its own."""
+    found = sleeves(Shape(outline=d, sleeves=[(d, deg)]))
+    if not found:
+        return None
+    out: list[str] = []
+    for cmd, args in COMMAND.findall(d):
+        pts = [(float(a), float(b)) for a, b in PAIR.findall(args)]
+        if out:
+            out.append(f"{cmd} {args.strip()}")
+            if pts[-1] == found[0].armpit:
+                return " ".join(out)
+        elif pts and pts[-1] == found[0].inner:
+            out.append(f"M {_written(pts[-1:])}")
+    return None
+
+
+def meet_inseams(outline: str, cx: float, near: float) -> str:
+    """A pair of trousers whose legs hang closer than `near` px apart, drawn hanging against each other: their
+    inseams come together there, so one line is drawn between them and not two side by side, and part again over the
+    next `near` px of gap. Only the inseams move: the run of straight pieces either side of the crotch."""
+    cmds = [(cmd, [(float(a), float(b)) for a, b in PAIR.findall(args)]) for cmd, args in COMMAND.findall(outline)]
+    ends = [pts[-1] if pts else None for _, pts in cmds]
+    inside = [i for i, q in enumerate(ends) if q and abs(q[0] - cx) < 2 * near]
+    if len(inside) < 3:
+        return outline
+    crotch = min(inside, key=lambda i: ends[i][1])
+
+    def moved(q: Point) -> Point:
+        gap = 2 * abs(q[0] - cx)
+        if gap >= 2 * near:
+            return q
+        t = max(0.0, gap / near - 1)
+        return (cx + math.copysign(near * t * t * (2 - t) + 0.2, q[0] - cx), q[1])
+    first = last = crotch
+    while first - 1 in inside:
+        first -= 1
+    while last + 1 in inside:
+        last += 1
+    return " ".join(f"{cmd} {_written([moved(q) for q in pts] if first <= i <= last else pts)}".strip()
+                    for i, (cmd, pts) in enumerate(cmds))

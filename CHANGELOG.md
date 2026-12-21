@@ -10,8 +10,29 @@ nobody using the app would notice (a refactor, a test, a doc) gets none.
 
 ## Unreleased
 
+### Changed
+
+- **The outfit as worn looks more like cloth on a person.** Tops and trousers now have a flat shade down the side
+  away from the light and a few folds where cloth is held or bent: under the arm, inside the elbow, above a ribbed
+  hem or cuff, at the crotch and the knee. A light cloth creases in more and finer folds than a heavy one, and a
+  tailored jacket stays pressed. A coat throws a little shade on the trousers under it, and he stands on the
+  ground. The colours are as flat and the outline as bold as before. The drawings in your closet have a lighter
+  touch of the same. Every drawing is made again by itself the first time it is shown after the update.
+- **Shoulders, collars, hoods and hands are drawn again.** Shoulders are one smooth curve into the sleeve, a hood is
+  one piece that lies behind the neck, collars sit close to it, a fuzzy knit has short fibres round it where it
+  had a hard rim, and his hands have a thumb and fingers.
+- **On Today he puts each layer on.** A jumper or a coat now comes down onto him over what is already there, where
+  it used to fade in. When a day of a trip changes, the new outfit fades in over the one before it, so you see only
+  the pieces that changed. With less motion set on your device nothing moves, as before.
+
 ### Fixed
 
+- **A briefcase or a duffel hangs from his hand.** Its handle was drawn across the back of the hand; his fingers
+  now close round it and the bag hangs below them.
+- **A hoodie's front pocket ends at its ribbed band** instead of running over it, and an oversized top's sleeves no
+  longer pinch in under the shoulder.
+- **The demo closet's madras shirt has its own colours**: crimson lines, navy blocks, teal and khaki, where it was
+  one muddy check.
 - **A shirt with a small check is no longer drawn as a few huge blocks.** On a shirt photographed on a hanger,
   the lines of a fine check that run down the shirt sway with the cloth and are broken by the buttons and the
   pocket, and Nines read the size of the check from those lines only. When they told it nothing it took the

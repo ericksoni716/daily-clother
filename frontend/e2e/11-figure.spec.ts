@@ -70,15 +70,20 @@ test('today: a layered outfit is dressed a layer at a time once in sight, and at
   const figure = outfit.getByTestId('outfit-figure');
   await expect(figure.getByRole('img', { name: /^The outfit as worn: / })).toBeVisible();
 
-  // one drawing per layer, the outfit's own last and on top; only that one is described
+  // one drawing per layer, the outfit's own last and on top; only that one is described. Each top that goes on over
+  // another also comes down onto him by itself (.is-going-on), just before the drawing with it on
   const layers = figure.locator('.figure-stack > img');
-  expect(await layers.count()).toBeGreaterThanOrEqual(2);   // a cold day: more than one top
+  const steps = figure.locator('.figure-stack > img:not(.is-going-on)');
+  expect(await steps.count()).toBeGreaterThanOrEqual(2);   // a cold day: more than one top
+  const going = await layers.evaluateAll((all) => all.map((img) => img.className));
+  expect(going.filter((c) => c === 'is-going-on').length).toBeGreaterThanOrEqual(1);
+  going.forEach((c, i) => { if (c === 'is-going-on') expect(going[i + 1]).toBe('is-on'); });
   await expect(figure.getByRole('img')).toHaveCount(1);
   await expect(layers.last()).toHaveAccessibleName(/^The outfit as worn: /);
   // each layer was asked for as the outfit up to it: never anything that is not in the outfit
   const mine = asked.filter((a) => items(a).every((id) => ids.includes(id)));
   expect(mine.some((a) => items(a).length === ids.length)).toBe(true);
-  expect(mine.length).toBeGreaterThanOrEqual(await layers.count());
+  expect(mine.length).toBeGreaterThanOrEqual(await steps.count());   // a garment by itself is cut from a drawing already asked for
   // every layer placed inside the outfit's frame, and the outfit's own fills it. Where each is placed, not where it
   // is seen: the first layer rises 8px as it arrives, so its box on the screen can be below the frame for a moment
   const stack = await figure.locator('.figure-stack').evaluate((s) => ({ w: s.clientWidth, h: s.clientHeight }));

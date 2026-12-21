@@ -123,7 +123,9 @@ def _outline_points(g):
     if extras.get("weight"):
         p = {**p, "weight": extras["weight"]}
     shape = build("top", p)
-    return [(float(x), float(y)) for x, y in re.findall(r"(-?[\d.]+),(-?[\d.]+)", shape.outline)]
+    dy = (H - (shape.bbox[3] - shape.bbox[1])) / 2 - shape.bbox[1]   # placed on the card as the drawing places it: a
+    #                                    hood, part of the outline since 21 December, stands above the template's own top
+    return [(float(x), float(y) + dy) for x, y in re.findall(r"(-?[\d.]+),(-?[\d.]+)", shape.outline)]
 
 
 def test_outlines_stay_on_the_canvas():
@@ -172,7 +174,8 @@ def test_halo_fabrics_draw_differently():
     assert not surface_extras({**shirt, "fabric": "poplin"})["halo"]
     plain = draw({**shirt, "fabric": "canvas"})
     fuzzy = draw({**shirt, "fabric": "flannel"})
-    assert plain != fuzzy and "feDisplacementMap" in fuzzy and "feDisplacementMap" not in plain
+    fibres = 'stroke-dasharray="0.8 '   # short fibres standing off the edge
+    assert plain != fuzzy and fuzzy.count(fibres) == 2 and fibres not in plain
 
 
 def test_flannel_surface_is_faint_and_shows_no_grid():
@@ -372,50 +375,52 @@ JACKETS = ("blazer", "sport_coat", "suit_jacket", "overcoat", "peacoat")
 # jackets branch). When a drawing is changed on purpose, record its digest again in the same change.
 # Recorded again for #110 (drawing faults) where a drawing changed on purpose: the cause is noted on each line.
 # Every lightweight garment also gained drape folds, and every heavy one with a rib band its soft shade.
+# Recorded again on 21 December (DRAWING_VERSION 22): every top and every pair of trousers gained its light from the
+# upper left and its folds, fuzzy cloths their fibres. The two shoes did not change.
 UNCHANGED = {
-    "t_shirt": "9675fb2295654202",   # #182: jersey surface; no set-in armhole seam (16 Nov)
-    "henley": "009213a6d493b4ee",   # no set-in armhole seam (16 Nov)
-    "polo": "6cdfe171fa3c054e",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "rugby_shirt": "75f3ad54b1e187cf",   # #182: jersey surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "dress_shirt": "97fcfe094fdf0a43",   # #182: poplin surface; no set-in armhole seam (16 Nov)
-    "ocbd": "78f96d7fb5101a96",   # #182: oxford surface; no set-in armhole seam (16 Nov)
-    "casual_button_up": "21c25749e1e518db",   # #163: new; point collar, chest pocket, vented straight hem; #182: poplin surface; no set-in armhole seam (16 Nov)
-    "flannel_shirt": "dffb1d92de3265ff",   # a fainter, scattered flannel surface (17 Nov)
-    "work_shirt": "756567cf7b4df9f6",   # #182: chambray surface; no set-in armhole seam (16 Nov)
-    "western_shirt": "928a5c3b86dcdab0",   # no set-in armhole seam (16 Nov)
-    "camp_collar_shirt": "628c2ff0ad8cccab",   # #182: challis surface; no set-in armhole seam (16 Nov)
-    "popover_shirt": "a2f9b1c298ae486a",   # #182: oxford surface; no set-in armhole seam (16 Nov)
-    "band_collar_shirt": "6c086d7d0639a1c5",   # #110: calmer linen; no set-in armhole seam (16 Nov)
-    "guayabera": "77c40474d00fb80c",   # #110: calmer linen; no set-in armhole seam (16 Nov)
-    "overshirt": "67d8d4ad081738dd",   # a fainter, scattered flannel surface (17 Nov)
-    "tuxedo_shirt": "a4e455b40181692b",   # #110: larger wing tips; #182: poplin surface; no set-in armhole seam (16 Nov)
-    "crewneck_sweatshirt": "39555751bbe7228b",   # #182: french terry surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "hoodie": "a1bad31ad2576293",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "zip_hoodie": "f6c73ebe2728e5bf",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "pullover_sweater": "81048dcb217a6849",   # #182: lambswool's soft edge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "cardigan": "80f06509bbf3bb06",   # #182: flat knit surface, merino's fine gauge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "shawl_cardigan": "c009fc39b2e43721",   # #182: shaker surface, lambswool's soft edge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "sweater_vest": "4b674d0b40b27cf7",   # #110: armhole band keeps its width; #182: lambswool's soft edge; rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "quarter_zip": "992ee64632399a63",   # #182: flat knit surface, merino's fine gauge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "chore_coat": "2e87e9601b345718",   # #182: canvas surface; no set-in armhole seam (16 Nov)
-    "trucker_jacket": "f1da77b2abe87d5b",   # #110: buttoned waistband, not a rib; no set-in armhole seam (16 Nov)
-    "bomber": "76ba1c926080c3da",   # #182: plain surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "harrington": "e7cc916ac7f35797",   # #182: gabardine surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "field_jacket": "d0afa519e684fa6b",   # #182: sateen surface; no set-in armhole seam (16 Nov)
-    "puffer": "114b449692046d91",   # #110: outline swells between channels; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "quilted_jacket": "9f886e54edc1ada3",   # no set-in armhole seam (16 Nov)
-    "fleece_jacket": "4ab831a62c98fb51",   # no set-in armhole seam (16 Nov)
-    "barn_jacket": "79904ee343ef79af",   # #182: canvas surface; no set-in armhole seam (16 Nov)
-    "fleece_pullover": "2ec1c00de609e68f",
-    "performance_tee": "af4dd6aa727dae5f",
-    "athletic_half_zip": "117ca517b7e99f98",   # #182: interlock surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "track_jacket": "6c712a8864b56dde",   # #182: interlock surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "trench_coat": "5c2e0c15c3440103",   # #163: new; self belt; #182: gabardine surface; no set-in armhole seam (16 Nov)
-    "parka": "fe8ccc8f25982b89",   # #163: new; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "varsity_jacket": "7718f785a8c7dd5a",   # #163: new; sleeves in the second colour; #182: melton surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
-    "waxed_jacket": "72abc902477ae476",   # #163: new; cord collar; #182: waxed surface; no set-in armhole seam (16 Nov)
-    "pants.jeans": "b09a649969597eec",
-    "pants.dress": "567a1b5f294a79cc",
+    "t_shirt": "3cbcf9a8cbe416ca",   # #182: jersey surface; no set-in armhole seam (16 Nov)
+    "henley": "3721380577eab9e8",   # no set-in armhole seam (16 Nov)
+    "polo": "8bb22aec0c1706d6",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "rugby_shirt": "ed29577db02d2306",   # #182: jersey surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "dress_shirt": "844cfbb138c46683",   # #182: poplin surface; no set-in armhole seam (16 Nov)
+    "ocbd": "b62ad7d5fcaa245c",   # #182: oxford surface; no set-in armhole seam (16 Nov)
+    "casual_button_up": "d37e26c8121465ee",   # #163: new; point collar, chest pocket, vented straight hem; #182: poplin surface; no set-in armhole seam (16 Nov)
+    "flannel_shirt": "2f1fd7ba3efc0321",   # a fainter, scattered flannel surface (17 Nov)
+    "work_shirt": "140c3eed79136f91",   # #182: chambray surface; no set-in armhole seam (16 Nov)
+    "western_shirt": "86bb06b8ae5d7261",   # no set-in armhole seam (16 Nov)
+    "camp_collar_shirt": "9c996abebb4b46a2",   # #182: challis surface; no set-in armhole seam (16 Nov)
+    "popover_shirt": "119e5bfcba207f77",   # #182: oxford surface; no set-in armhole seam (16 Nov)
+    "band_collar_shirt": "ce54ef2610195179",   # #110: calmer linen; no set-in armhole seam (16 Nov)
+    "guayabera": "5a28bffa0a65c7d7",   # #110: calmer linen; no set-in armhole seam (16 Nov)
+    "overshirt": "aa1557b65e21c8c0",   # a fainter, scattered flannel surface (17 Nov)
+    "tuxedo_shirt": "a57afec36ad5fe27",   # #110: larger wing tips; #182: poplin surface; no set-in armhole seam (16 Nov)
+    "crewneck_sweatshirt": "e2030ca096ff3e84",   # #182: french terry surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "hoodie": "fb73dc1b6cc96540",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "zip_hoodie": "8cc4fe16bc8082b7",   # no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "pullover_sweater": "0b45f2c19b756b5c",   # #182: lambswool's soft edge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "cardigan": "fb3fa9f2ab828c61",   # #182: flat knit surface, merino's fine gauge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "shawl_cardigan": "bb8793e4dec5cfda",   # #182: shaker surface, lambswool's soft edge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "sweater_vest": "bb0283b28c7d57ff",   # #110: armhole band keeps its width; #182: lambswool's soft edge; rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "quarter_zip": "1e0b60b411ad4d96",   # #182: flat knit surface, merino's fine gauge; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "chore_coat": "8c8af6a2e9e164a8",   # #182: canvas surface; no set-in armhole seam (16 Nov)
+    "trucker_jacket": "e8799b843a288d45",   # #110: buttoned waistband, not a rib; no set-in armhole seam (16 Nov)
+    "bomber": "42d34ffc2b817104",   # #182: plain surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "harrington": "00d365bb5fc30fec",   # #182: gabardine surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "field_jacket": "23a82559c38bf5ef",   # #182: sateen surface; no set-in armhole seam (16 Nov)
+    "puffer": "360580b664404fb5",   # #110: outline swells between channels; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "quilted_jacket": "f767367be10cb99d",   # no set-in armhole seam (16 Nov)
+    "fleece_jacket": "ef8226f494e5b627",   # no set-in armhole seam (16 Nov)
+    "barn_jacket": "6582dc0cad88e7b9",   # #182: canvas surface; no set-in armhole seam (16 Nov)
+    "fleece_pullover": "06f18f0723dcbb16",
+    "performance_tee": "b8e9f25beef20ed8",
+    "athletic_half_zip": "d865e668c27c0ebf",   # #182: interlock surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "track_jacket": "7db1c96154ed8239",   # #182: interlock surface; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "trench_coat": "f9d7e48f73d6d5c7",   # #163: new; self belt; #182: gabardine surface; no set-in armhole seam (16 Nov)
+    "parka": "8171265832f6ec99",   # #163: new; no set-in armhole seam (16 Nov); rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "varsity_jacket": "a71ca4db55643aa0",   # #163: new; sleeves in the second colour; #182: melton surface; rib bands in the body's colour with their ribs, not tinted (22 Nov)
+    "waxed_jacket": "893db9c8f32405fa",   # #163: new; cord collar; #182: waxed surface; no set-in armhole seam (16 Nov)
+    "pants.jeans": "7115aea77c9500fc",
+    "pants.dress": "882bf9d62169313e",
     "shoe.derby": "f356f82e866763c4",   # redrawn on purpose: open lacing (#108)
     "shoe.low_sneaker": "f104192ad8e6afc6",
 }

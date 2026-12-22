@@ -64,7 +64,7 @@ test.describe('you might like', () => {
       const before = await where();
       await fits();
       await page.screenshot({ path: test.info().outputPath(`pick-${width}-${theme}.png`) });
-      await first.getByRole('button', { name: 'Save' }).click();
+      await first.getByRole('button', { name: 'Save', exact: true }).click();
       // Save becomes "✓ Saved" in its place; pressing it takes the pick off the wishlist, as Undo did
       const saved = first.getByRole('button', { name: `Saved: take Example field jacket in waxed cotton off your wishlist` });
       await expect(saved).toHaveText('Saved');
@@ -74,9 +74,9 @@ test.describe('you might like', () => {
       await fits();
       await page.screenshot({ path: test.info().outputPath(`saved-pick-${width}-${theme}.png`) });
       await saved.click();
-      await expect(first.getByRole('button', { name: 'Save' })).toBeVisible();
+      await expect(first.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
       expect(await where()).toEqual(before);
-      await first.getByRole('button', { name: 'Save' }).click();
+      await first.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(saved).toBeVisible();
       await again.click();
       await expect.poll(() => more.length).toBe(1);
@@ -129,7 +129,7 @@ test.describe('you might like', () => {
     // Save: onto the wishlist, with the product as its first find
     const actions = coat.locator('.pick-actions');
     const unsavedHeight = await actions.evaluate((el) => el.getBoundingClientRect().height);
-    await coat.getByRole('button', { name: 'Save' }).click();
+    await coat.getByRole('button', { name: 'Save', exact: true }).click();
     const savedButton = coat.getByRole('button', { name: /^Saved: take/ });
     await expect(savedButton).toHaveText('Saved');
     const wishes = (await (await page.request.get(backend.url + '/api/wishlist')).json()).wishes;
@@ -142,9 +142,9 @@ test.describe('you might like', () => {
     await expect(actions.getByRole('button', { name: 'More like this' })).toBeVisible();
     expect(await actions.evaluate((el) => el.getBoundingClientRect().height)).toBe(unsavedHeight);
     await savedButton.click();
-    await expect(coat.getByRole('button', { name: 'Save' })).toBeVisible();
+    await expect(coat.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
     expect((await (await page.request.get(backend.url + '/api/wishlist')).json()).wishes.map((w: { id: string }) => w.id)).not.toContain(made.id);
-    await coat.getByRole('button', { name: 'Save' }).click();
+    await coat.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(savedButton).toBeVisible();
 
     // Not for me: gone, with Undo in its place

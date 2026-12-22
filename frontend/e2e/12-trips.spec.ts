@@ -295,6 +295,43 @@ test('the offline trip list is kept separately for the demo and real closet', as
   }
 });
 
+test("a day's outfit that changes is shown changing in place, and at once when the device asks for less motion", async ({ page }) => {
+  await goToCloset(page);
+  await useProfile(page, 'demo');
+  await page.addInitScript(() => localStorage.setItem('closet.todayView', 'worn'));
+  const first = futureDay(9);
+  const response = await page.request.post('/api/trips', { data: { place: PLACE, first_day: first, last_day: first, weather: tripWeather(first, first) } });
+  const trip = await response.json();
+  // held the moment it starts, so there is time to look at it
+  await page.addInitScript(() => document.addEventListener('animationstart', (e) => {
+    if ((e.target as Element).closest('.figure-stack')) (e.target as Element).getAnimations().forEach((a) => a.pause());
+  }, true));
+  try {
+    await page.goto(`/trips/${trip.id}`);
+    const figure = page.getByTestId('trip-day').first().getByTestId('outfit-figure');
+    const shown = figure.locator('.figure-stack > img');
+    await expect(shown).toHaveCount(1);
+    const before = await shown.getAttribute('src');
+    await page.getByRole('button', { name: 'Business', exact: true }).click();
+    // the outfit before stays under the new one while that fades in, and only the new one is described
+    await expect(shown).toHaveCount(2);
+    expect(await shown.first().getAttribute('src')).toBe(before);
+    await expect(figure.getByRole('img')).toHaveCount(1);
+    const after = await shown.last().getAttribute('src');
+    expect(after).not.toBe(before);
+    await shown.last().evaluate((img) => img.getAnimations().forEach((a) => a.finish()));
+    await expect(shown).toHaveCount(1);
+    expect(await shown.getAttribute('src')).toBe(after);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Casual', exact: true }).click();
+    await expect(shown).not.toHaveAttribute('src', after!);
+    await expect(shown).toHaveCount(1);
+  } finally {
+    await page.request.delete(`/api/trips/${trip.id}`);
+  }
+});
+
 for (const viewport of [{ name: 'computer', width: 1280, height: 800 }, { name: 'phone', width: 390, height: 844 }]) {
   test(`a trip's days shown as worn on ${viewport.name}, remembered with Today's choice`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });

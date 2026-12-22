@@ -164,6 +164,17 @@ def plain(*colours: tuple[str, int]) -> dict:
                 colors=[dict(color=c, share=s) for c, s in colours])
 
 
+def plaid(size: str, *bands: tuple[str, int]) -> dict:
+    """A plaid as Claude describes it: one repeat's bands, ground first, the same both ways."""
+    return dict(kind="plaid", bands=[dict(color=c, width=w) for c, w in bands], direction=None, size=size, blocks=[],
+                panels=[], colors=[])
+
+
+# read off the photo from one crimson band down to the next, as the description asks for them
+MADRAS = plaid("huge", ("#7f95c8", 46), ("#2f3d78", 50), ("#3f9f94", 6), ("#ddd59a", 6), ("#b52c62", 20), ("#2f3d78", 45),
+               ("#7f95c8", 42), ("#2f8f8a", 40), ("#aba67e", 11), ("#c6cbe2", 9), ("#2f8f8a", 7), ("#aba67e", 41),
+               ("#2f8f8a", 7), ("#ccc58c", 7), ("#5f6fb0", 14), ("#3f9f94", 9), ("#d6dbec", 12), ("#b52c62", 18))
+
 PHOTOS_DIR = ROOT / "bench" / "hardcases"
 PHOTO_EDGE = 1100   # the demo's photos are kept smaller than the app keeps one (images.MAX_EDGE), to keep the program small
 
@@ -172,7 +183,7 @@ PHOTOS = {
     "plaid-flannel": ("Plaid flannel shirt", "shirt", "green", "plaid", dict(sleeve="long", neck="collar"), "casual", "cool",
                       dict(rating="like", tags=dict(fabric="flannel", weight="heavyweight"))),
     "plaid-madras": ("Madras plaid shirt", "shirt", "multi", "plaid", dict(sleeve="long", neck="collar"), "casual", "warm",
-                     dict(tags=dict(fabric="madras", pattern_name="madras_plaid", weight="lightweight"))),
+                     dict(tags=dict(fabric="madras", pattern_name="madras_plaid", weight="lightweight"), surface=MADRAS)),
     "marl-sweater": ("Marl turtleneck", "sweater", "grey", "solid", dict(sleeve="long", neck="turtle"), "casual", "cool",
                      dict(tags=dict(color_texture="marled"), surface=plain(("#8a8270", 70), ("#b0a894", 30)))),
     "graphic-tee": ("Paper plane tee", "tee", "white", "graphic", dict(sleeve="short", neck="crew"), "casual", "warm",
@@ -641,6 +652,7 @@ def photo_item(cid: str, cut: Image.Image, answer: dict) -> dict:
     set it: the app would name a madras "grey"); and its drawing made from the answer and the kept pattern, as
     `illustrations.make` draws it."""
     from closet.patterns.measure import measure  # OpenCV: loaded only here, as in the app
+    from closet.patterns.surface import kept_for_item
     name, category, color, pattern, sil, formality, season, extra = PHOTOS[cid]
     item_id = iid(name)
     hex_ = tagjobs.color_hex(ItemTags.model_validate(answer))
@@ -649,7 +661,10 @@ def photo_item(cid: str, cut: Image.Image, answer: dict) -> dict:
     kept = None
     if how is not None:
         words = list(dict.fromkeys([answer["color"], *answer.get("secondary_colors", []), color]))
-        kept = palette.keep(measure(cut, how, words, None), pattern)
+        if how == patjobs.SURFACE:   # described: woven from its bands, sized from the photo (as `app` does)
+            kept = palette.keep(kept_for_item(cut, answer["surface"], None, category), pattern)
+        else:
+            kept = palette.keep(measure(cut, how, words, None), pattern)
         assert kept is not None, f"the pattern of {name} could not be measured"
         main = palette.main_colour(palette.named(kept["colors"], palette.said({"source": None, "tag_answer": row["tag_answer"],
                                                                                   "color": color})), answer["color"])

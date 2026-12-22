@@ -124,10 +124,10 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from . import drawn, fitting, item, templates, worn
+from . import drape, drawn, fitting, item, templates, worn
 from .fills import Graphic
 from .frontshoe import FrontShoe, bare_feet, front_shoe
-from .illustrate import CARD, INK, Fill, Spec, _draw, built, luminance, shade
+from .illustrate import CARD, INK, Fill, Spec, _draw, built, luminance, opening, outline_width, shade, shade_opacity
 from .templates import CX, K_PX, LEG_WIDTHS, PX_CM, TOP_DEFAULTS, Shape, _block_for, build
 
 log = logging.getLogger("closet.drawing")
@@ -151,6 +151,7 @@ SLEEVE_RANK = {"none": 0, "short": 1, "elbow": 2, "three-quarter": 3, "long": 4}
 # sets the proportions: every garment is fitted to him (`_fit_top`, `_fit_bottom`). Heights are in cm below the
 # top of the head, widths in cm either side of the middle; the figure is drawn at K_PX pixels per cm.
 SKIN = "#c68e6a"              # the skin's colour: the one place it is read from (a Settings choice can set it later)
+SKIN_SHADE = shade(SKIN, -0.17)  # skin in shade: under the jaw, inside a sleeve's opening
 SKIN_LINE = shade(SKIN, -0.32)   # the lines drawn on skin: fingers, ears, toes, nose and mouth
 TOE_LINE = SKIN_LINE
 HAIR = "#3b2e27"
@@ -236,9 +237,16 @@ FRONT_IN, FRONT_KEEP = 0.9, 0.88   # on a stiff top roomier than a regular one, 
 FULL_IN = 0.7                 # a fuller top's body comes in to that from its shoulders, by this share of the way down to
                               # its underarm, and falls straight from there: what is on its front (a pocket) keeps its shape
 MIN_HIP_EASE_CM = 1.2          # (the slimmest top still hangs over the trousers' hips)
-HOOD_ABOVE = 0.42             # a hood worn down stands this much as high above the neck as on its flat drawing
-HOOD_SHOWS = 80.0             # how far either side of the middle a hood shows above a layer worn over it (flat px)
-HOOD_WIDE = 1.25              # ...and lies this much wider, out over the shoulders behind the neck
+HOOD_SHOWS = 58.0             # how far either side of the middle a hood shows above a layer worn over it (flat px)
+HEM_KEPT_CM = 11.0            # a trouser hem is left point for point as it is put on the shoe, this far up the leg
+LEGS_MEET_PX = 4.5            # trouser legs closer than this hang against each other: one line between them
+GROUND_SHADE_PX = 8.0         # half the depth of the shade on the ground under his feet
+CAST_PX = (2.0, 7.0)          # how far a garment's shade falls past its edge on what is under it
+RAIN_HOOD = (0.7, 1.25)       # a rain shell's hood, drawn lying down already: this high above the neck, this much wider
+# a collar's top is drawn this much narrower than on the flat drawing, where it lies spread out: it stands round the
+# neck, closest the innermost one, each layer's outside the last
+COLLAR_IN = {"base": 0.74, "mid": 0.82, "outer": 0.9}
+ROLL_IN = 0.95                # ...and a turtle neck's this much: it is round the neck on the flat drawing already
 HEM_GATHER = 0.07             # a roomy top's ribbed hem band draws its body in this much
 HEM_GATHER_CM = 7.0           # ...over this much of its length above the band (and the band is this deep)
 UNDERARM_IN = 0.86            # a top's body, from the underarm down, is drawn this much narrower than its shoulders
@@ -247,6 +255,7 @@ FIT_ROOM_CM = {"regular": 4.5, "relaxed": 6.5}   # a regular or relaxed top fall
 #                                                  this far off his chest all the way down
 DROP_ACROSS, DROP_DOWN = 0.55, 0.8   # a shoulder seam past his shoulder point: this much of the way out, and down
 DROP_ROUND_CM = 5.0           # ...rounding over his shoulder point from the shoulder's slope into that drop over this much
+IN_SLEEVE_CM = 8.0            # in a sleeve, his arm is drawn from this far down from the shoulder joint
 PAST_WRIST_CM = 1.5           # a jacket's or coat's sleeve runs this far past the wrist
 SLEEVE_SPLIT = 7.0            # a top's straight edges are cut into pieces this long (px), so a sleeve bends at the elbow
 OUTER_BLOCKS = ("outer", "bomber", "jacket", "coat")
@@ -370,6 +379,16 @@ def _arm_half(s: float) -> float:
     return ARM_HALVES[-1][1] * K_PX
 
 
+def _inside_arm(side: int, spread: float = 0.0, n: int = 24) -> list[tuple[float, float]]:
+    """The inner edge of a bare arm, from the shoulder joint down to the wrist."""
+    out, length = [], _arm_length(side, spread)
+    for i in range(n + 1):
+        (x, y), d = _arm_at(side, length * i / n, spread)
+        h = _arm_half(length * i / n)
+        out.append((x - side * d[1] * h, y + side * d[0] * h))
+    return out
+
+
 def _arm_line(side: int = -1, spread: float = 0.0) -> tuple[tuple[float, float], tuple[float, float], float]:
     """The forearm's middle: where it starts (the elbow), which way it hangs, and how long it is to the wrist (in
     px). A sleeve's opening is measured along it. `side` -1 is the viewer's left."""
@@ -432,6 +451,7 @@ class Body:
     torso: str
     arms: list[str] = field(default_factory=list)
     hands: list[str] = field(default_factory=list)
+    sides: list[str] = field(default_factory=list)   # bare arms: the skin between each arm and his chest, in a deep armhole
     fingers: list[str] = field(default_factory=list)
     legs: list[str] = field(default_factory=list)
     ears: list[str] = field(default_factory=list)
@@ -593,9 +613,12 @@ def flat_shape(piece: Piece) -> Shape:
     return _shape(_spec(piece))
 
 
+def _weighed(spec: Spec) -> dict:
+    return spec.params if not spec.weight or "weight" in spec.params else {**spec.params, "weight": spec.weight}
+
+
 def _shape(spec: Spec) -> Shape:
-    params = spec.params if not spec.weight or "weight" in spec.params else {**spec.params, "weight": spec.weight}
-    return built(spec, params)   # with what Claude drew onto it, moved onto the wearer with the rest
+    return built(spec, _weighed(spec))   # with what Claude drew onto it, moved onto the wearer with the rest
 
 
 def _spread(tops: list[Placed]) -> float:
@@ -637,6 +660,8 @@ def _place(place: str, spec: Spec, category: str | None = None, shoe: FrontShoe 
            made: drawn.Stored | None = None, spread: float = 0.0, closed: bool = False) -> Placed:
     if spec.template == "top":
         spec.params.pop("state", None)
+        if spec.params.get("neck") == "hood" and spec.params.get("hood") != "down":
+            spec.params["hood"] = "worn"   # fallen back on his shoulders, not standing up as it lies flat
         opened = False
         if place != "base" and not closed and spec.params.get("front") in OPENS:
             worn_open = replace(spec, params={**spec.params, "state": "open"})
@@ -649,7 +674,7 @@ def _place(place: str, spec: Spec, category: str | None = None, shoe: FrontShoe 
     if spec.template == "pants":
         if _on_shoe(spec.params, shoe) == "on":   # its length bunches on top of a boot's shaft
             spec.params["break"] = STACK.get(spec.params.get("break", "none"), "stacked")
-        shape = _fit_bottom(_shape(spec), spec.params.get("leg", "straight"), spec.params, shoe)
+        shape = _fit_bottom(_shape(spec), spec.params.get("leg", "straight"), _weighed(spec), shoe)
         _draw(spec, "line", "probe", dy=0.0, shape=shape)
         return Placed(place, spec, shape, [IDENTITY], K_PX, scale=BOTTOM_SX)
     shape = _shape(spec)
@@ -729,9 +754,9 @@ def _fit_top(spec: Spec, shape: Shape, place: str = "base", category: str | None
     def flat_half(y: float) -> float:
         return max(20.0, _between(sides, min(max(y, pit_y), hem_y)))
 
-    hood = params.get("neck") == "hood"
-    # a hood lies back on the shoulders (a rain shell's is drawn lying down already: as it is drawn)
-    above = (0.7 if params.get("hood") == "down" else HOOD_ABOVE) if hood else 0.85
+    hood, band = params.get("neck") == "hood", params.get("neck") in ("turtle", "mock", "roll")
+    # a hood lies back on the shoulders: `_place` has it drawn so
+    above = (RAIN_HOOD[0] if params.get("hood") == "down" else 1.0) if hood else 0.85
     roomy = full   # an oversized top: its ribbed hem and cuffs gather it in
     # how full its sleeves are: by its fit, and for an outer layer by what it is
     fit = SLEEVE_FIT.get(word, "roomy" if roomy else "regular")
@@ -772,8 +797,9 @@ def _fit_top(spec: Spec, shape: Shape, place: str = "base", category: str | None
         if gather:   # falls straight to the hem band, which draws it in
             g = max(0.0, min(1.0, (q[1] - hem_y) / (HEM_GATHER_CM * K_PX) + 2.0))
             across *= 1 - gather * g * g * (3 - 2 * g)
-        if hood and q[1] < ny:   # a hood worn down spreads over the shoulders
-            across *= 1 + (HOOD_WIDE - 1) * min(1.0, (ny - q[1]) / (6.0 * K_PX))
+        if q[1] < ny:   # a hood worn down spreads over the shoulders; a collar, or a neck band, stands round the neck
+            up = min(1.0, (ny - q[1]) / (6.0 * K_PX))
+            across *= 1 + (((RAIN_HOOD[1] if params.get("hood") == "down" else 1.0) if hood else ROLL_IN if band else COLLAR_IN.get(place, 1.0)) - 1) * up
         x, y = (q[0] - CX) * across, _y(cm)
         if front_in and w > 0:   # what is on its front nearer the middle, its sides drawn out behind the sleeves
             half = flat_half(q[1])
@@ -828,6 +854,21 @@ def _fit_top(spec: Spec, shape: Shape, place: str = "base", category: str | None
         angle = math.degrees(math.atan2(abs(c[0] - s2[0]), c[1] - s2[1]))
     fn = fitting.blend(body, parts, 10.0) if parts else body
     fitted = fitting.warp(shape, fn, lambda a: math.copysign(angle, a), radius=0.85, box=body, split=SLEEVE_SPLIT)
+    fitted = fitting.round_shoulders(fitted)
+    fitted = replace(fitted, outline=fitting.smooth(fitted.outline),
+                     sleeves=[(fitting.smooth(d, edges=True), a) for d, a in fitted.sleeves],
+                     seams=[fitting.eased(d) for d in fitted.seams], lines=[fitting.eased(d) for d in fitted.lines])
+    holes = [(sl.shoulder, sl.armpit) for sl in fitting.sleeves(fitted)]
+
+    def armhole(d: str) -> bool:   # drawn over the sleeve by `_sleeves_over`: here it would be a second line beside it
+        q = _numbers(d)
+        return any(min(math.dist(q[0], a) + math.dist(q[-1], b), math.dist(q[0], b) + math.dist(q[-1], a)) < 8.0 for a, b in holes)
+    fitted = replace(fitted, edge=fitting.open_neck(fitted.outline), seams=[d for d in fitted.seams if not armhole(d) and len(set(_numbers(d))) > 1],
+                     lines=[d for d in fitted.lines if not armhole(d)])
+    on_body, on_sleeves = drape.top(fitted, _weighed(spec), _y(ELBOW_CM), {side: _inside_arm(side, spread) for side in (-1, 1)})
+    # (a light cloth's drawn folds lie flat: its shade says how it hangs on him; a hood's roll keeps its line)
+    fitted = replace(fitted, shades=on_body, sleeve_shades=on_sleeves, worn=True,
+                     folds=[d for d in fitted.folds if max(y for _, y in _numbers(d)) < NECK_Y + 4 * K_PX])
     past = usual / K_PX - (CHEST_HALF_CM + FIT_ROOM_CM["regular"])   # how far its body reaches past a regular top's
     return fitted, sx, min(ARM_OUT_MAX_CM, max(0.0, past) * ARM_OUT) if stiff else 0.0
 
@@ -1039,7 +1080,9 @@ def _fit_bottom(shape: Shape, leg: str = "straight", params: Mapping | None = No
             y += drop * t * t * math.sin(math.pi / 2 * s)
         t = min(1.0, max(0.0, (q[1] - wy) / (FLAT_HIP_CM * PX_CM)))
         return CX + (x - wx) * (BOTTOM_SX + (HIP_SX - BOTTOM_SX) * t), y
-    return fitting.warp(shape, fn, radius=0.85, split=4.0 if legs else None)
+    fitted = fitting.warp(shape, fn, radius=0.85, split=4.0 if legs else None)
+    fitted = replace(fitted, outline=fitting.smooth(fitting.meet_inseams(fitted.outline, CX, LEGS_MEET_PX), above=side - HEM_KEPT_CM * K_PX))
+    return replace(fitted, worn=True, shades=drape.trousers(fitted, params, _y(KNEE_CM)))
 
 
 def _on_shoe(params: Mapping, shoe: FrontShoe | None) -> str | None:
@@ -1239,7 +1282,7 @@ def _pt(q) -> str:
     return f"{_f(q[0])},{_f(q[1])}"
 
 
-def _torso(top: float, short: bool = False) -> str:
+def _torso(top: float, short: bool = False, bare: bool = False) -> str:
     """The torso, from the neck (cut at `top`, under the chin) to the hips. The neck is six tenths as wide as the head; it
     flares into the slope of the shoulders, which fall to the shoulder points (the arms' round tops make the
     shoulder caps). The chest is narrower than any top fitted to him, and the torso ends just above the crotch,
@@ -1249,8 +1292,12 @@ def _torso(top: float, short: bool = False) -> str:
 
     def at(x, cm):
         return (CX + x * k, _y(cm))
-    tip = (SHOULDER_HALF_CM - 2.5, SHOULDER_CM + 1.0)
-    right = [("C", at(NECK_HALF_CM, NECK_CM - 0.5), at(NECK_HALF_CM + 4.5, NECK_CM + 1.6), at(*tip)),
+    tip, c1, c2 = (SHOULDER_HALF_CM - 2.5, SHOULDER_CM + 1.0), (NECK_HALF_CM, NECK_CM - 0.5), (NECK_HALF_CM + 4.5, NECK_CM + 1.6)
+    if bare:   # the slope of the shoulder runs into the round of the arm's top: it touches it, no dip between the two
+        r, a = ARM_HALVES[0][1], math.radians(SHOULDER_SLOPE_DEG)
+        tip = (SHOULDER_HALF_CM - ARM_IN_CM + r * math.sin(a), SHOULDER_CM + ARM_DOWN_CM - r * math.cos(a))
+        c1, c2 = (NECK_HALF_CM, NECK_CM + 1.0), (tip[0] - 6.5 * math.cos(a), tip[1] - 6.5 * math.sin(a))
+    right = [("C", at(*c1), at(*c2), at(*tip)),
              ("C", at(tip[0] + 1.5, tip[1] + 0.6), at(CHEST_HALF_CM + 3.0, CHEST_CM - 8), at(CHEST_HALF_CM, CHEST_CM)),
              ("C", at(CHEST_HALF_CM - 0.3, CHEST_CM + 9), at(WAIST_HALF_CM, WAIST_CM - 9), at(WAIST_HALF_CM, WAIST_CM)),
              ("C", at(WAIST_HALF_CM, WAIST_CM + 5), at(HIP_HALF_CM, HIP_CM - 6), at(HIP_HALF_CM, HIP_CM)),
@@ -1343,10 +1390,15 @@ def _unit(dx: float, dy: float) -> tuple[float, float]:
     return dx / m, dy / m
 
 
-# a relaxed hand hanging from the wrist (0, 0) down its length (+y), its thumb towards the body (+x), in cm
-HAND = [(-2.5, 0.0), (-3.0, 3.0), (-3.4, 6.4), (-3.3, 10.0), (-2.8, 13.8), (-1.3, 15.9), (0.7, 16.0), (2.1, 14.2),
-        (2.6, 11.4), (3.2, 11.2), (3.7, 10.0), (3.5, 7.6), (2.9, 5.0), (2.5, 2.6), (2.5, 0.0)]
-FINGERS = [[(-1.3, 10.6), (-1.4, 13.0), (-1.2, 15.2)], [(0.6, 10.8), (0.6, 13.1), (0.8, 15.3)], [(1.9, 7.8), (2.3, 9.6), (2.6, 11.3)]]
+# a relaxed hand hanging from the wrist (0, 0) down its length (+y), its thumb towards the body (+x), in cm: the back
+# of the hand, broadest at the knuckles, the fingers together and a little curled, each ending at its own length, and
+# the thumb lying along the first finger. Its top is narrower than the arm and starts inside it, so no corner of it
+# stands out at a bare wrist
+HAND = [(-2.2, -1.1), (-2.85, -0.5), (-2.95, 0.9), (-3.35, 3.6), (-3.85, 6.2), (-3.9, 8.6), (-3.75, 11.2), (-3.3, 13.3), (-2.35, 14.1),
+        (-1.75, 14.9), (-0.75, 15.9), (0.35, 15.75), (1.35, 15.0), (2.15, 13.6), (2.55, 11.8), (3.3, 11.3), (3.85, 10.1),
+        (3.9, 8.2), (3.55, 6.0), (3.1, 3.6), (2.92, 0.9), (2.85, -0.5), (2.2, -1.1)]
+FINGERS = [[(-2.25, 9.6), (-2.5, 11.8), (-2.3, 13.9)], [(-0.55, 9.9), (-0.7, 12.7), (-0.6, 15.5)], [(1.0, 9.7), (1.05, 12.2), (1.2, 14.7)],
+           [(1.9, 6.6), (2.35, 8.6), (2.6, 11.6)]]
 
 
 def _rank(p: Placed) -> int:
@@ -1357,16 +1409,19 @@ def _arm(layout: Layout) -> tuple[str, str, list[str]]:
     """The viewer's left arm with its hand, and the hand's finger lines: from the shoulder joint, the upper arm a
     little out from the body to the elbow, the forearm straight down to the wrist, tapering all the way; every
     sleeve is fitted round this arm. Under a long sleeve the arm stops just inside the cuff, and the hand comes out
-    of it."""
+    of it. In any sleeve it starts a little down from the joint (IN_SLEEVE_CM): the sleeve's round over the shoulder
+    is the cloth's, and his own shoulder, drawn as wide as a close sleeve, showed past it."""
     k = K_PX
     length = _arm_length(-1, layout.spread)
     tops = [p for p in layout.pieces if p.place in TOP_PLACES]
-    end = length
+    start, end = 0.0, length
+    if any(p.shape.sleeves for p in tops):
+        start = IN_SLEEVE_CM * k
     if max((_rank(p) for p in tops), default=0) >= SLEEVE_RANK["long"]:
         end = length - (LINE + 2.0)
     n = 28
-    cs = [_arm_at(-1, end * i / n, layout.spread)[0] for i in range(n + 1)]
-    arm = _tube(cs, [_arm_half(end * i / n) for i in range(n + 1)], steps=1)
+    down = [start + (end - start) * i / n for i in range(n + 1)]
+    arm = fitting.smooth(_tube([_arm_at(-1, s, layout.spread)[0] for s in down], [_arm_half(s) for s in down], steps=1))
     w, d = _arm_at(-1, length, layout.spread)
     h = _unit(d[0] * 0.6, d[1] * 0.6 + 0.4)        # the hand hangs a little straighter than the arm
     p = (h[1], -h[0])
@@ -1482,7 +1537,17 @@ def _body(layout: Layout) -> Body:
     k = K_PX
     chin = CHIN_Y
     bottom = layout.get("bottom")
-    body = Body(_torso(chin - 2 * k, short=bottom is None))
+    tops = [p for p in layout.pieces if p.place in TOP_PLACES]
+    bare = not any(p.shape.sleeves for p in tops)
+    body = Body(_torso(chin - 2 * k, short=bottom is None, bare=bare))
+    if bare and tops:
+        for side in (-1, 1):
+            low = _bare_side(tops, side, layout.spread)
+            arm = [(x, y) for x, y in _inside_arm(side, layout.spread) if y < low]
+            inner = CX + side * 10 * k
+            path = [(inner, _y(SHOULDER_CM + 4)), (CX + side * (SHOULDER_HALF_CM - 3) * k, _y(SHOULDER_CM + 4))]
+            path += [(x + side * 3.0, y) for x, y in arm if y > path[1][1]] + [(inner, low)]
+            body.sides.append("M " + " L ".join(_pt(q) for q in path) + " Z")
     arm, hand, fingers = _arm(layout)
     body.arms, body.hands = [arm, _mirror(arm)], [hand, _mirror(hand)]
     body.fingers = fingers + [_mirror(d) for d in fingers]
@@ -1528,15 +1593,28 @@ def _lines(paths: list[str], colour: str = SKIN_LINE, width: float = 1.5) -> str
 def _body_markup(body: Body) -> str:
     """Everything of the wearer but the head, drawn before the clothes: the legs, the arms and hands, the torso;
     and bare feet."""
-    out = _skin(body.legs + body.foot_paths + body.arms + body.hands + [body.torso]) + _lines(body.fingers)
+    out = _skin(body.legs + body.foot_paths + body.arms + body.hands + [body.torso] + body.sides) + _lines(body.fingers)
     return out + "".join(f'<path d="{d}" fill="none" stroke="{TOE_LINE}" stroke-width="1" stroke-linecap="round" opacity=".4"/>'
                          for d in body.toe_lines)
+
+
+def _crossed(line: list[tuple[float, float]], x: float) -> list[tuple[float, float]]:
+    """Where a run of points crosses a height line at `x`."""
+    return [(x, y0 + (x - x0) * (y1 - y0) / (x1 - x0)) for (x0, y0), (x1, y1) in zip(line, line[1:], strict=False)
+            if (x0 > x) != (x1 > x)]
 
 
 def _head_markup(body: Body) -> str:
     """The head, drawn over the clothes (a hood or a collar at the back is behind it): ears, head, hair, and a
     simple face: eyes, brows, a hint of nose and mouth."""
     out = _skin(body.ears + [body.head]) + _lines(body.ear_lines, width=1.4)
+    # the shade of his jaw on his neck (or on a collar standing round it), following the jaw's own line
+    nw, (dx, dy) = NECK_HALF_CM * K_PX - 0.5, CHIN_SHADE
+    jaw = [q for q in fitting.points(body.head) if q[1] > CHIN_Y - 9 * K_PX]
+    line = [(-nw + 2 * nw * i / 12, 0.0) for i in range(13)]
+    low = [(CX + x, max([y for a, y in _crossed(jaw, CX + x - dx)] or [CHIN_Y - 9 * K_PX]) + dy) for x, _ in line]
+    out = (f'<path d="M {CX - nw:.1f},{CHIN_Y - 9 * K_PX:.1f} L {CX + nw:.1f},{CHIN_Y - 9 * K_PX:.1f} L '
+           + " L ".join(_pt(q) for q in reversed(low)) + f' Z" fill="{SKIN_SHADE}"/>') + out
     out += f'<path d="{body.hair}" fill="{HAIR}" stroke="{INK}" stroke-width="2.4" stroke-linejoin="round"/>'
     out += _lines(body.hair_lines, shade(HAIR, 0.3), 1.3)
     out += "".join(f'<path d="{d}" fill="{EYE}"/>' for d in body.eyes)
@@ -1544,26 +1622,54 @@ def _head_markup(body: Body) -> str:
     return out
 
 
-def _neck_front(body: Body, first: Placed, cid: str, defs: list[str]) -> str:
-    """The neck again over the tops, no wider than the neck (with its outline): above the innermost top's neck
-    opening, and on down inside the opening a little way. What is drawn there is the back of a neckline or of a
-    collar's band, which is behind the neck. The two places overlap, and are drawn one after the other: a browser
-    may leave out where two shapes of one clip path overlap."""
-    holes = [part.d for part in first.shape.parts if part.role == "hole"]
-    if not holes:
+CHIN_SHADE = (2.0, 8.0)   # how far his jaw's shade falls on his neck, across and down (px)
+COLLAR_UP_CM = 3.0   # a neck opening reaching this far above the base of the neck is a collar's
+
+
+def _union(paths: list[str]) -> str:
+    """One path covering all of `paths` together: their polygons, all wound the same way, so nothing drops out
+    where two overlap (a browser may leave out where two shapes of one clip path do), and no edge of one shows as
+    a hairline inside another (what is under a clip is drawn a layer at a time, each softened at the clip's edge)."""
+    out = []
+    for d in paths:
+        for sub in re.findall(r"M[^M]*", d):
+            pts = fitting.points(sub)
+            if len(pts) < 3:
+                continue
+            area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1], strict=True))
+            out.append("M " + " L ".join(f"{x:.1f},{y:.1f}" for x, y in (pts if area > 0 else pts[::-1])) + " Z")
+    return " ".join(out)
+
+
+def _neck_front(body: Body, closed: list[Placed], cid: str, defs: list[str]) -> str:
+    """The neck again over the tops worn closed (`closed`, the innermost first): above each one's neck opening, and
+    on down inside the opening a little way, wherever none of them covers it. What is drawn there is the back of a
+    neckline or of a collar's band, which is behind the neck."""
+    tops = [(p, [part.d for part in p.shape.parts if part.role == "hole"]) for p in closed]
+    if not all(holes for _, holes in tops):   # a turtle neck is round the neck: none of it shows but over its top
         return ""
-    cut = min(first.point(q)[1] for d in holes for q in _numbers(d)) + LINE + 1.0
-    nw = NECK_HALF_CM * K_PX + LINE + 0.5
     top = CHIN_Y - 4 * K_PX
-    if cut <= top:
-        return ""
-    low = cut + NECK_IN_CM * K_PX
-    defs.append(f'<clipPath id="{cid}"><rect x="{CX - nw:.1f}" y="{top:.1f}" width="{2 * nw:.1f}" height="{low - top:.1f}"/></clipPath>')
-    defs.append(f'<clipPath id="{cid}a"><rect x="{CX - nw:.1f}" y="{top:.1f}" width="{2 * nw:.1f}" height="{cut - top:.1f}"/></clipPath>')
-    defs.append(f'<clipPath id="{cid}h">' + "".join(f'<path d="{d}" transform="{_matrix(first.transforms[0])}"/>' for d in holes)
-                + "</clipPath>")
-    skin = _skin([body.torso])
-    return f'<g clip-path="url(#{cid})"><g clip-path="url(#{cid}h)">{skin}</g><g clip-path="url(#{cid}a)">{skin}</g></g>'
+    skin, low = _skin([body.torso]), None
+    if any(min(y for d in holes for _, y in _numbers(d)) < NECK_Y - COLLAR_UP_CM * K_PX
+           for p, holes in tops if p.spec.params.get("neck") != "hood"):
+        # in a collar the neck goes straight down behind it: where it spreads into the shoulders is under the cloth
+        nw, down = NECK_HALF_CM * K_PX, NECK_Y + 12 * K_PX
+        skin = _skin([f"M {CX - nw:.1f},{top - 4:.1f} L {CX + nw:.1f},{top - 4:.1f} L {CX + nw:.1f},{down:.1f} L {CX - nw:.1f},{down:.1f} Z"])
+    for n, (p, holes) in enumerate(tops):
+        pts = [p.point(q) for d in holes for q in _numbers(d)]
+        cut = min(y for _, y in pts) + LINE + 1.0
+        if n == 0:
+            if cut <= top:
+                return ""
+            low = cut + NECK_IN_CM * K_PX   # no further: a tie's knot is lower down
+        # beside the neck as far as the opening reaches: his shoulders' slope meets the top's shoulder line there
+        half = max(NECK_HALF_CM * K_PX + LINE + 0.5, max(abs(x - CX) for x, _ in pts))
+        above = f"M {CX - half:.1f},{top:.1f} L {CX + half:.1f},{top:.1f} L {CX + half:.1f},{cut:.1f} L {CX - half:.1f},{cut:.1f} Z"
+        inside = [_moved(d, p.transforms[0]) for d in holes]
+        defs.append(f'<clipPath id="{cid}{"" if n == 0 else n}"><path d="{_union([above] + inside)}"/></clipPath>')
+        skin = f'<g clip-path="url(#{cid}{"" if n == 0 else n})">{skin}</g>'
+    defs.append(f'<clipPath id="{cid}z"><rect x="{CX - 200:.1f}" y="{top:.1f}" width="400" height="{low - top:.1f}"/></clipPath>')
+    return f'<g clip-path="url(#{cid}z)">{skin}</g>'
 
 
 def _accessories(out: Layout, given) -> list[Placed]:
@@ -1687,18 +1793,35 @@ def _arms_over(wearer: Body, layout: Layout, uid: str, defs: list[str]) -> str:
             at_cx, at_far = oy + slope * (CX - ox), oy + slope * (CX + side * 200 - ox)
             pts = [(CX, at_cx), (CX + side * 200, at_far), (CX + side * 200, far), (CX, far)]
         else:
-            cut = _y(ARMPIT_CM)
+            cut = _bare_side(tops, side, layout.spread) - LINE / 2   # under the armhole's own line
             pts = [(CX, cut), (CX + side * far, cut), (CX + side * far, far), (CX, far)]
         below.append("M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in pts) + " Z")
     white = "".join(f'<path d="{d}" fill="#fff" stroke="#fff" stroke-width="{2 * LINE}" stroke-linejoin="round"/>'
                     for d in wearer.arms + wearer.hands)
+    # up to the middle of the sleeve's own line and a little under it: any wider, and a gap showed round the opening
     black = "".join(f'<path d="{d}" transform="{_matrix(p.transforms[0])}" fill="#000" stroke="#000" '
-                    f'stroke-width="{2 * EDGE + 1.5:.1f}" stroke-linejoin="round"/>'
+                    f'stroke-width="{outline_width(p.spec) - 0.6:.2f}" stroke-linejoin="round"/>'
                     for p in tops for d, _ in p.shape.sleeves)
     defs.append(f'<clipPath id="{uid}rb"><path d="{" ".join(below)}"/></clipPath>'
                 f'<mask id="{uid}r" maskUnits="userSpaceOnUse" x="{-far:.0f}" y="{-far:.0f}" width="{2 * far:.0f}" '
                 f'height="{2 * far:.0f}"><g clip-path="url(#{uid}rb)">{white}</g>{black}</mask>')
-    return f'<g id="{uid}a" mask="url(#{uid}r)">{_skin(wearer.arms + wearer.hands)}{_lines(wearer.fingers)}</g>'
+    # the shade of a sleeve on the arm coming out of it, along its opening
+    shaded = "".join(f'<path d="{d}" transform="translate({CAST_PX[0]} {CAST_PX[1] - 1}) {_matrix(p.transforms[0])}" fill="{SKIN_SHADE}"/>'
+                     for p in tops for d, _ in p.shape.sleeves)
+    if shaded:
+        defs.append(f'<clipPath id="{uid}rs"><path d="{_union(wearer.arms + wearer.hands)}"/></clipPath>')
+        shaded = f'<g clip-path="url(#{uid}rs)">{shaded}</g>'
+    return f'<g id="{uid}a" mask="url(#{uid}r)">{_skin(wearer.arms + wearer.hands)}{shaded}{_lines(wearer.fingers)}</g>'
+
+
+def _bare_side(tops: list[Placed], side: int, spread: float) -> float:
+    """With no sleeve, how far down his arm and his side are seen as one, with no line between them: his armpit, or as
+    far as the inside of his arm shows in a deeper armhole."""
+    cut = _y(ARMPIT_CM)
+    for p in tops:
+        poly = [p.point(q) for q in fitting.points(p.shape.outline)]
+        cut = max(cut, next((y for x, y in _inside_arm(side, spread, 240) if y > cut and _within((x, y), poly)), cut))
+    return cut
 
 
 ON_SLEEVE = 0.75   # a part of a top lies on a sleeve (a cuff, a button at the wrist) when this share of it is in one
@@ -1726,6 +1849,7 @@ def _within(pt: tuple[float, float], poly: list[tuple[float, float]]) -> bool:
     return inside
 
 
+DARK_EDGE = 0.25   # a cloth darker than this (its luminance) hides an ink line
 ARMHOLE_COVER_PX = 12.0   # how far into the body a sleeve's cloth is drawn past its armhole, under the seam
 
 
@@ -1744,6 +1868,7 @@ def _past_armhole(path: str) -> str:
     moved = [(x + side * ARMHOLE_COVER_PX, y) for x, y in pts]
     ux, uy = _numbers(under)[0]
     shoulder = pts[-1]
+    moved[-1] = (moved[-1][0], moved[-1][1] + ARMHOLE_COVER_PX)   # clear of the shoulder's own line, coming down from the neck
     return (f"{head} L {ux + side * ARMHOLE_COVER_PX:.1f},{uy:.1f} C "
             + " ".join(f"{x:.1f},{y:.1f}" for x, y in moved) + f" L {shoulder[0]:.1f},{shoulder[1]:.1f} Z")
 
@@ -1764,7 +1889,7 @@ def _sleeve_only(shape: Shape) -> Shape:
                    lines=[d for d in shape.lines if on(d)], dots=[t for t in shape.dots if dot_on(t)],
                    snaps=[t for t in shape.snaps if dot_on(t)], seams=[d for d in shape.seams if on(d)],
                    folds=[d for d in shape.folds if on(d)], blocks=[d for d in shape.blocks if on(d)], behind=[],
-                   fronts=None)
+                   fronts=None, edge=None, shades=shape.sleeve_shades, sleeve_only=True)
 
 
 def _sleeves_over(p: Placed, tid: str, defs: list[str]) -> str:
@@ -1791,7 +1916,7 @@ def _sleeves_over(p: Placed, tid: str, defs: list[str]) -> str:
     base = p.spec.fill.color if p.spec.fill is not None and p.spec.fill.color else "#888888"
     seam = shade(base, 0.32 if luminance(base) < 0.3 else -0.38)   # as the seams of a garment drawn on its own
     shows_seam = templates.seam_shows(p.spec.params.get("shoulder", "set-in"), tuple(p.spec.params.get("colorblock") or ()))
-    for path in paths:   # each sleeve path ends in its armhole: "... L underarm C . . shoulder Z"
+    for path, deg in p.shape.sleeves:   # each sleeve path ends in its armhole: "... L underarm C . . shoulder Z"
         i = path.rfind(" C ")
         keep += f'<path d="{path}" transform="{t}" fill="#fff"/>'
         if i < 0:
@@ -1802,6 +1927,11 @@ def _sleeves_over(p: Placed, tid: str, defs: list[str]) -> str:
         # sleeve's cloth is kept a little past it, over whatever edge lies under it, and its outline falls further in
         armhole = f"M {path[:i].split()[-1]} {path[i + 1:].rstrip(' Z')}"
         keep += f'<path d="{armhole}" transform="{t}" fill="none" stroke="#fff" stroke-width="{2 * EDGE + 2:.1f}"/>'
+        if luminance(base) < DARK_EDGE:   # ink does not show on a dark cloth: a lighter line down the sleeve's inner edge
+            edges = fitting.inner_edge(path, deg)
+            if edges:
+                seams += (f'<path data-part="inner-edge" d="{edges}" transform="{t}" fill="none" stroke="{shade(base, 0.42)}" '
+                          f'stroke-width="{SEAM_W}" stroke-linecap="round" opacity=".9"/>')
         if shows_seam:   # only where it marks something (`templates.seam_shows`, the owner's 16 November rule)
             seams += (f'<path data-part="armhole" d="{armhole}" transform="{t}" fill="none" stroke="{seam}" '
                       f'stroke-width="{SEAM_W}" stroke-linecap="round" opacity=".85"/>')
@@ -1822,8 +1952,63 @@ def _sleeves_over(p: Placed, tid: str, defs: list[str]) -> str:
     return f'<g mask="url(#sl{tid})">{b}</g>{seams}{inside}'
 
 
+def _cast(p: Placed, onto: list[Placed], cid: str, defs: list[str]) -> str:
+    """The shade a garment throws on what it hangs over (`onto`: the trousers, the tops under it), just past its own
+    edge: down and to the right, away from the light. Drawn under it, so only what falls outside it shows."""
+    out, held = "", ""
+    if p.open:   # its fronts' hems alone: between them hangs only its back, which is behind him
+        x0, _, x1, hem = p.shape.body_box
+        gap = p.shape.apart * (x1 - x0) / 2
+        if p.shape.fronts:   # as far apart as they are at the hem: a coat's can be cut away in a curve
+            gap = max(gap, *(x - CX for x in drape._crossings(fitting.points(opening(p.shape)), hem + 0.1)))
+        defs.append(_clip(f"{cid}o", [f"M {a:.1f},{hem - 4:.1f} H {b:.1f} V {hem + 40:.1f} H {a:.1f} Z"
+                                      for a, b in ((x0 - 20, CX - gap + CAST_PX[0]), (CX + gap + CAST_PX[0], x1 + 20))], p.transforms[0]))
+        held = f' clip-path="url(#{cid}o)"'
+    for n, q in enumerate(onto):
+        if not q.shape.outline:
+            continue
+        defs.append(_clip(f"{cid}{n}", [q.shape.outline], q.transforms[0]))
+        base = q.spec.fill.color if q.spec.fill is not None and q.spec.fill.color else "#888888"
+        patterned = q.spec.fill is not None and q.spec.fill.kind != "solid"
+        dx, dy = CAST_PX
+        out += (f'<g clip-path="url(#{cid}{n})"><path d="{p.shape.outline}" fill="#000" opacity="{shade_opacity(base, patterned):.2f}" '
+                f'transform="translate({dx} {dy}) {_matrix(p.transforms[0])}"/></g>')
+    return f"<g{held}>{out}</g>" if held and out else out
+
+
 def _clip(cid: str, paths: list[str], t) -> str:
     return f'<clipPath id="{cid}">' + "".join(f'<path d="{d}" transform="{_matrix(t)}"/>' for d in paths) + "</clipPath>"
+
+
+def _ground(shoes: Placed | None, wearer: Body | None) -> str:
+    """The shade on the ground under his feet: he stands on something."""
+    if shoes is not None:
+        x0, _, x1, y = shoes.box()
+    elif wearer is not None and wearer.foot_paths:
+        pts = [q for d in wearer.foot_paths for q in fitting.points(d)]
+        x0, x1, y = min(x for x, _ in pts), max(x for x, _ in pts), max(y for _, y in pts)
+    else:
+        return ""
+    cx, rx, ry = (x0 + x1) / 2 + 4.0, (x1 - x0) / 2 + 7.0, GROUND_SHADE_PX
+    return f'<ellipse data-part="ground" cx="{cx:.1f}" cy="{y - 2.0:.1f}" rx="{rx:.1f}" ry="{ry:.1f}" fill="{shade(CARD, -0.1)}"/>'
+
+
+def _last_on(layout: Layout, uid: str) -> str:
+    """A mask of the outermost top alone (none for one top or none), for the page to show him putting it on: it moves
+    that garment by itself over the drawing without it (`garmentOnly` in the page's figure.ts, which knows this mask
+    by its `data-part`). What shows through the garment, between its fronts or inside its neck, is left out."""
+    tops = [p for p in layout.pieces if p.place in TOP_PLACES]
+    if len(tops) < 2:
+        return ""
+    p = tops[-1]
+    through = [q.d for q in p.shape.parts if q.role == "hole"] + ([opening(p.shape)] if p.open and p.shape.fronts else [])
+    far = 4000
+    bare = (f'<rect x="{CX - NECK_HALF_CM * K_PX - LINE:.1f}" y="{-far}" width="{2 * (NECK_HALF_CM * K_PX + LINE):.1f}" '
+            f'height="{far + NECK_Y:.1f}" fill="#000"/>' if through else "")   # his neck, in front of the back of its neckline
+    return (f'<mask id="{uid}on" data-part="last-on" maskUnits="userSpaceOnUse" x="{-far}" y="{-far}" width="{2 * far}" '
+            f'height="{2 * far}"><g transform="{_matrix(p.transforms[0])}"><path d="{p.shape.outline}" fill="#fff" stroke="#fff" '
+            f'stroke-width="{outline_width(p.spec):.2f}" stroke-linejoin="round"/>'
+            + "".join(f'<path d="{d}" fill="#000"/>' for d in through) + f"</g>{bare}</mask>")
 
 
 def _svg(layout: Layout, uid: str) -> str:
@@ -1841,6 +2026,7 @@ def _svg(layout: Layout, uid: str) -> str:
         behind, pair = _drawn_pair(shoes, f"{uid}j", defs)
         if legs:
             defs.append(f'<clipPath id="{uid}k">{legs}</clipPath>')
+    ground = _ground(shoes, wearer)
     if behind:
         body.append(f'<g id="{uid}q">' + (f'<g clip-path="url(#{uid}k)">{behind}</g>' if legs else behind) + "</g>")
     if wearer is not None:   # the wearer first, behind everything
@@ -1866,6 +2052,11 @@ def _svg(layout: Layout, uid: str) -> str:
         d, b, _, _ = _draw(bottom.spec, "line", f"{uid}b", dy=0.0, shape=bottom.shape)
         defs.append(d)
         lower = "".join(f'<g transform="{_matrix(t)}">{b}</g>' for t in bottom.transforms)
+        if shoes is not None and shoes.shape.outline:   # its hem's shade on the shoes
+            defs.append(f'<clipPath id="{uid}g">' + "".join(f'<path d="{shoes.shape.outline}" transform="{_matrix(t)}"/>'
+                                                            for t in shoes.transforms) + "</clipPath>")
+            lower = (f'<g clip-path="url(#{uid}g)"><path d="{bottom.shape.outline}" transform="translate({CAST_PX[0]} {CAST_PX[1] - 1}) '
+                     f'{_matrix(bottom.transforms[0])}" fill="#000" opacity=".22"/></g>') + lower
     # the tops, from the inside out: each one over everything under it
     extra = {}
     for p in layout.pieces:
@@ -1886,6 +2077,10 @@ def _svg(layout: Layout, uid: str) -> str:
         lower += belt
         belt = ""
     if lower:
+        over = [q.shape.body_box[3] for q in layout.pieces if q.place in TOP_PLACES and not q.open]
+        if over and not belt and max(over) > WAIST_Y + 8:   # inside a top hanging over them: nothing of them shows beside it
+            defs.append(f'<clipPath id="{uid}i"><rect x="-4000" y="{max(over) - 6:.1f}" width="8000" height="8000"/></clipPath>')
+            lower = f'<g clip-path="url(#{uid}i)">{lower}</g>'
         body.append(f'<g id="{uid}w">{lower}</g>')
     # what the wearer shows inside the neck of the innermost top: the neck and the top of the chest, in the top's
     # own coordinates
@@ -1897,13 +2092,14 @@ def _svg(layout: Layout, uid: str) -> str:
                     f'height="{4000 + NECK_Y + 30 * K_PX:.1f}"/></clipPath>')
         chest = f'<g clip-path="url(#{cut})">{torso}</g>'
         neck = chest
-    stack, under = "", []
+    stack, under, closed = "", [], []
     for n, p in enumerate(q for q in layout.pieces if q.place in TOP_PLACES):
         tid = f"{uid}t{n}"
         d, b, _, _ = _draw(p.spec, "line", tid, layered=True, dy=0.0, inside=neck if not stack and not p.open else None,
                            shape=p.shape)
         defs.append(d)
-        if belt and isinstance(b, str):   # tucked in: its body ends at the belt, its sleeves hang beside it
+        tucked = bool(belt) and isinstance(b, str)
+        if tucked:   # tucked in: its body ends at the belt, its sleeves hang beside it
             shows, sides = _tucked(p)
             defs.append(_clip(f"k{tid}", shows, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)))
             b = f'<g clip-path="url(#k{tid})">{b}</g>' + sides + belt
@@ -1911,14 +2107,10 @@ def _svg(layout: Layout, uid: str) -> str:
         if isinstance(b, str) and p.shape.sleeves:
             b += _sleeves_over(p, tid, defs)
         shows = _shows(p, under) if stack else None
-        seen = stack
+        seen = f'<g id="u{tid}">{stack}</g>' if stack else ""
         if stack and shows is not None:
-            # one clip path for each place, the layers underneath drawn once in each: the places overlap, and a
-            # browser may leave out where two shapes of one clip path do
-            ids = [f"v{tid}" + "abc"[k - 1:k] for k in range(len(shows))]
-            defs.extend(_clip(i, [d], p.transforms[0]) for i, d in zip(ids, shows, strict=True))
-            seen = (f'<g clip-path="url(#{ids[0]})"><g id="u{tid}">{stack}</g></g>'
-                    + "".join(f'<g clip-path="url(#{i})"><use href="#u{tid}"/></g>' for i in ids[1:]))
+            defs.append(_clip(f"v{tid}", [_union(shows)], p.transforms[0]))
+            seen = f'<g clip-path="url(#v{tid})">{seen}</g>'
         if p.open and isinstance(b, tuple):
             back, fronts = b
             # its back is behind him: within its outline he is drawn again over it (the torso, the arms, the legs
@@ -1930,27 +2122,40 @@ def _svg(layout: Layout, uid: str) -> str:
                 inner = (f'<g clip-path="url(#o{tid})">' + (f'<use href="#{uid}q"/>' if behind else "") + f'<use href="#{uid}m"/>'
                          + (f'<use href="#{uid}p"/>' if shoes is not None else "")
                          + (f'<use href="#{uid}w"/>' if lower else "") + "</g>")
+                # and over its hem's own line, half of which lies past its outline: it ran across his legs. A mask, not
+                # a clip: a clip's edge showed on the cloth as a hairline
+                (x0, y), (x1, _) = p.point((p.shape.body_box[0], p.shape.body_box[3])), p.point(p.shape.body_box[2:])
+                strip = f'x="{x0:.1f}" y="{y - LINE:.1f}" width="{x1 - x0:.1f}" height="{2 * LINE:.1f}"'
+                defs.append(f'<mask id="s{tid}" maskUnits="userSpaceOnUse" {strip}><rect {strip} fill="#fff"/></mask>')
+                inner += f'<g mask="url(#s{tid})"><use href="#{uid}m"/>' + (f'<use href="#{uid}w"/>' if lower else "") + "</g>"
             if stack:   # the neck stands in front of this one's collar at the back, behind what is under it
                 seen = chest + seen
             # its sleeves, with the arms in them, hang in front of its fronts: a pocket or a front's edge where a
             # sleeve hangs is behind the sleeve
-            stack = back + inner + seen + fronts + (_sleeves_over(p, tid, defs) if p.shape.sleeves else "")
+            # (where a layer closed under it ends at the same height, that one's shade is there already)
+            level = any(not q.open and abs(q.shape.body_box[3] - p.shape.body_box[3]) < 3 * K_PX for q in under)
+            thrown = "" if level else _cast(p, ([bottom] if bottom is not None else []) + under, f"h{tid}", defs)
+            stack = back + inner + seen + thrown + fronts + (_sleeves_over(p, tid, defs) if p.shape.sleeves else "")
         else:
-            stack = seen + b
+            stack = seen + ("" if tucked else _cast(p, ([bottom] if bottom is not None else []) + under, f"h{tid}", defs)) + b
             holes = [part.d for part in p.shape.parts if part.role == "hole"]
             if seen and holes:   # what is underneath shows inside the neck opening (a shirt collar in a V)
                 defs.append(_clip(f"n{tid}", holes, p.transforms[0]))
-                stack += f'<g clip-path="url(#n{tid})">{chest}{seen}</g>'
+                stack += f'<g clip-path="url(#n{tid})">{chest}<use href="#u{tid}"/></g>'
+            closed.append(p)
+            if wearer is not None:   # a layer over this one worn open has its fronts and its collar over the neck
+                stack += _neck_front(wearer, closed, f"{uid}f{n}", defs)
         if n == 0:
             stack += dressed.tie
         under.append(p)
     body.append(stack)
     if wearer is not None:
         body.append(_arms_over(wearer, layout, uid, defs))
-    body.append(extra.get("scarf_back", ""))   # round the back of his neck: behind the neck and the head
+    if "scarf_back" in extra:   # round the back of his neck: behind the neck and the head
+        body.append(extra["scarf_back"])
+        if wearer is not None:
+            body.append(_neck_front(wearer, closed, f"{uid}f", defs))
     if wearer is not None:
-        if first is not None:
-            body.append(_neck_front(wearer, first, f"{uid}f", defs))
         body.append(_head_markup(wearer))
     body.append(dressed.over)
     # a bag's straps on his chest under the scarf's hanging ends; the scarf's under end, its band, then the end over it
@@ -1958,9 +2163,9 @@ def _svg(layout: Layout, uid: str) -> str:
     body += [extra[k] for k in ("scarf", "scarf_under", "scarf_front", "scarf_over", "hat") if k in extra]
     x, y, w, h = layout.view
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:.1f} {y:.1f} {w:.1f} {h:.1f}" '
-            f'width="{w:.0f}" height="{h:.0f}"><defs>{"".join(defs)}</defs>'
+            f'width="{w:.0f}" height="{h:.0f}"><defs>{"".join(defs)}{_last_on(layout, uid)}</defs>'
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="18" fill="{CARD}"/>'
-            f'{"".join(body)}</svg>')
+            f'{ground}{"".join(body)}</svg>')
 
 
 def _empty() -> str:

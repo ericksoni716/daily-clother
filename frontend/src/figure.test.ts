@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  dressingSteps, figurePieces, figureVersion, frameOf, loadTodayView, MAX_ACCESSORIES, placeIn, saveTodayView, svgSource,
+  dressingSteps, figurePieces, figureVersion, frameOf, garmentOnly, loadTodayView, MAX_ACCESSORIES, placeIn, saveTodayView, svgSource,
   TODAY_VIEW_KEY, type FigurePieces,
 } from './figure';
 
@@ -37,6 +37,19 @@ describe('the outfit as worn', () => {
     expect(figureVersion(['tee', 'shoe', 'gone'], byId)).not.toBe(before);   // redrawn: its side drawing is the same
     byId.set('shoe', { illustration_url: '/api/items/shoe/illustration.svg?v=2', drawn_version: null });
     expect(figureVersion(['shoe'], byId)).toBe('/api/items/shoe/illustration.svg?v=2');   // none: as before
+  });
+
+  it('can show the top that went on last by itself, in the same frame', () => {
+    const drawing = (defs: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><defs>${defs}</defs>`
+      + '<rect x="0" y="0" width="40" height="60" rx="18" fill="#eee"/><g id="him"/><g id="coat"/></svg>';
+    const mask = '<mask id="aon" data-part="last-on"><path d="M 0,0"/></mask>';
+    const alone = garmentOnly(drawing(mask))!;
+    // cut by the mask the server drew, without the card behind it, so what is under it shows round it
+    expect(alone).toBe(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><defs>${mask}</defs>`
+      + '<g mask="url(#aon)"><g id="him"/><g id="coat"/></g></svg>');
+    expect(frameOf(alone)).toEqual(frameOf(drawing(mask)));
+    expect(garmentOnly(drawing(''))).toBeNull();   // one top, or a drawing from before the mask: nothing to show alone
+    expect(garmentOnly('not a drawing')).toBeNull();
   });
 
   it('shows the drawing through an image source, never as markup on the page', () => {

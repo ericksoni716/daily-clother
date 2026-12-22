@@ -75,7 +75,8 @@ headline what is still to add ("Add something for your legs and a pair of shoes,
 dress you") with **Add clothes**, and offers no other day. As worn, a jacket or coat that opens is drawn open, and what you wear
 under it that buttons or zips (a cardigan, a zip hoodie, a knit vest, a blazer) is drawn
 fastened, its front showing between the coat's; a shirt worn open over a tee stays open inside
-the coat's fronts. The rules choose outfits at once; when Claude may choose,
+the coat's fronts. Each outfit is put on once it is in sight, the trousers, the shoes and the innermost top first,
+then each layer coming down over the last; with less motion set on the device it is there at once. The rules choose outfits at once; when Claude may choose,
 the outfits on the page stay there, dimmed, under a card saying Claude is choosing, until its
 outfits replace them ("Show Nines' own picks meanwhile" lets you use the rules' outfits). "I'm
 wearing this" records the outfit and its wears, and ends building around a piece: the card you tapped
